@@ -12,6 +12,8 @@ Les artisanes tunisiennes reçoivent des commandes mais n'ont pas l'argent pour 
 - Base de données : MySQL, lancée avec Docker (docker compose).
 - Sécurité : comptes avec mot de passe chiffré (bcrypt) et jeton de session JWT ; les routes vérifient le rôle et la propriété des commandes ; les liens boutique et QR sont à usage unique, expirent en 24 heures et sont stockés hachés.
 - Paiements : entièrement simulés dans un registre (simulated_payments) ; aucun argent réel ne circule.
+- Traçabilité : un journal d'audit (audit_logs) enregistre les actions sensibles (connexions, offres, liens, preuves, décisions du financeur, litiges, changements de rôle), sans jamais stocker de mot de passe ni de jeton.
+- Rôles : entrepreneur, financeur et administrateur ; la boutique et le fournisseur agissent par liens sécurisés, sans compte.
 - Preuves photo : stockées sur le serveur hors du dossier public ; seul le propriétaire ou le financeur peut les télécharger.
 
 ## L'intelligence artificielle dans Arboun
@@ -29,6 +31,6 @@ Copier .env.example en .env et le remplir, lancer MySQL avec « docker compose u
 
 ## Limites du prototype
 - Les paiements sont simulés : aucun transfert d'argent réel, et les reçus ne sont pas des justificatifs bancaires.
-- Les litiges ne sont pas enregistrés dans cette version : ils sont signalés comme non suivis, jamais comme zéro.
+- Les litiges sont enregistrés et comptés dans le passeport, mais ils n'entrent pas encore dans le calcul du score acheteur.
 - Les scores viennent de données synthétiques.
 - Les fichiers sont stockés localement ; un déploiement réel demandera un stockage privé durable, une institution agréée, un wallet agréé et un assureur partenaires.

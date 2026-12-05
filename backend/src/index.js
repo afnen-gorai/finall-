@@ -16,6 +16,9 @@ const { createRetriever } = require('./rag');
 const { createAssistantHandlers } = require('./assistant');
 const { createTtsService, createSpeechHandler } = require('./tts');
 const { createSttService, createTranscribeHandler, MAX_AUDIO_BYTES } = require('./stt');
+const { createAuditLogger, createAuditListHandler } = require('./audit');
+const { createAdminHandlers } = require('./admin');
+const { createDisputeHandlers, disputeCountsByOrder, DISPUTE_REASONS } = require('./disputes');
 const {
   buildVisionSuggestion,
   createOrderDocumentAnalyzer,
@@ -32,6 +35,8 @@ app.locals.analyzeOrderDocument = createOrderDocumentAnalyzer();
 app.locals.assistantLlm = createLlmService();
 app.locals.assistantTts = createTtsService();
 app.locals.assistantStt = createSttService();
+// Journal d'audit des actions sensibles (étape 22 du plan).
+const audit = createAuditLogger({ db });
 app.use(cors());
 app.use(express.json({ limit: '100kb' }));
 const proofStoragePath = path.join(__dirname, '..', 'uploads', 'proofs');
@@ -638,6 +643,7 @@ app.post('/api/register', asyncRoute(async (req, res) => {
       [email, passwordHash],
     );
     const token = jwt.sign({ id: result.insertId }, process.env.JWT_SECRET, { expiresIn: '2h' });
+    await audit(req, 'auth.register', { actorUserId: result.insertId, actorRole: 'entrepreneur', target: email });
     return res.status(201).json({ token });
   } catch (error) {
     if (error.code === 'ER_DUP_ENTRY') return res.status(409).json({ error: 'Cette adresse e-mail est déjà utilisée.' });
@@ -652,9 +658,11 @@ app.post('/api/login', asyncRoute(async (req, res) => {
 
   const [rows] = await db.query('SELECT id, email, password_hash, role FROM users WHERE email = ?', [email]);
   if (!rows[0] || !(await bcrypt.compare(password, rows[0].password_hash))) {
+    await audit(req, 'auth.login_failed', { actorUserId: rows[0]?.id ?? null, actorRole: 'public', target: email.slice(0, 160) });
     return res.status(401).json({ error: 'Identifiants invalides.' });
   }
   const token = jwt.sign({ id: rows[0].id }, process.env.JWT_SECRET, { expiresIn: '2h' });
+  await audit(req, 'auth.login', { actorUserId: rows[0].id, actorRole: rows[0].role, target: email });
   return res.json({ token });
 }));
 
@@ -679,9 +687,10 @@ const requireAuth = asyncRoute(async (req, res, next) => {
   return next();
 });
 
-const requireRole = (role) => (req, res, next) => {
-  if (req.userRole !== role) {
-    const roleLabel = role === 'finance' ? 'financeur' : 'entrepreneur';
+const ROLE_LABELS = { finance: 'financeur', entrepreneur: 'entrepreneur', admin: 'administrateur' };
+const requireRole = (...roles) => (req, res, next) => {
+  if (!roles.includes(req.userRole)) {
+    const roleLabel = roles.map((role) => ROLE_LABELS[role] || role).join(' ou ');
     return res.status(403).json({ error: `Accès réservé au rôle ${roleLabel}.` });
   }
   return next();
@@ -711,6 +720,41 @@ app.post(
   express.raw({ type: ['audio/wav', 'audio/wave', 'audio/x-wav'], limit: MAX_AUDIO_BYTES }),
   asyncRoute(createTranscribeHandler({ getStt: () => app.locals.assistantStt })),
 );
+
+// Administration : rôles et journal d'audit (rôle admin uniquement).
+const admin = createAdminHandlers({ db, audit });
+app.get('/api/admin/users', requireAuth, requireRole('admin'), asyncRoute(admin.listUsers));
+app.post('/api/admin/users/:userId/role', requireAuth, requireRole('admin'), asyncRoute(admin.setRole));
+app.get('/api/admin/audit', requireAuth, requireRole('admin'), asyncRoute(createAuditListHandler({ db })));
+
+// Litiges : l'artisane signale sur ses commandes, le financeur signale ou clôture.
+const disputes = createDisputeHandlers({
+  db,
+  audit,
+  notify: async ({ dispute, order, openedByRole, closed }) => {
+    if (closed) {
+      await insertNotification(db, order.user_id, {
+        eventKey: `dispute-${dispute.id}-closed`,
+        title: dispute.status === 'resolu' ? 'Litige résolu' : 'Litige rejeté',
+        message: `Le financeur a clôturé le litige sur ${order.title}. Consultez la commande pour voir l’explication.`,
+        destination: 'orders',
+        orderReference: order.reference,
+      });
+      return;
+    }
+    const notification = {
+      eventKey: `dispute-${dispute.id}-open`,
+      title: 'Nouveau litige',
+      message: `Litige « ${DISPUTE_REASONS[dispute.reason]} » signalé sur ${order.title}.`,
+      orderReference: order.reference,
+    };
+    if (openedByRole === 'entrepreneur') await notifyRole(db, 'finance', { ...notification, destination: 'review' });
+    else await insertNotification(db, order.user_id, { ...notification, destination: 'orders' });
+  },
+});
+app.get('/api/disputes', requireAuth, asyncRoute(disputes.list));
+app.post('/api/orders/:reference/disputes', requireAuth, requireRole('entrepreneur', 'finance'), asyncRoute(disputes.open));
+app.post('/api/disputes/:disputeId/resolve', requireAuth, requireRole('finance'), asyncRoute(disputes.close));
 
 app.get('/api/me', requireAuth, (req, res) => {
   res.json({ user: { id: req.userId, email: req.userEmail, role: req.userRole } });
@@ -785,7 +829,7 @@ app.post('/api/order-documents/analyze', requireAuth, requireRole('entrepreneur'
 
 app.get('/api/orders', requireAuth, asyncRoute(async (req, res) => {
   const [rows] = await db.query(
-    `SELECT o.reference, o.title, o.item_type, o.expected_quantity, o.supplier, o.amount, o.deposit, o.delivery_date, o.stage, o.status, o.created_at,
+    `SELECT o.id AS order_id, o.reference, o.title, o.item_type, o.expected_quantity, o.supplier, o.amount, o.deposit, o.delivery_date, o.stage, o.status, o.created_at,
       o.funding_model, o.buyer_name, o.buyer_tax_id, o.unit_price, o.order_date, o.payment_term_days, o.delivered_at,
       o.buyer_arboun_confirmed_at, o.offer_accepted_at, o.finance_approved_at, o.materials_released_at, o.receipt_confirmed_at,
       o.financing_cost, o.seller_net_amount,
@@ -827,10 +871,15 @@ app.get('/api/orders', requireAuth, asyncRoute(async (req, res) => {
       productionLotsByOrder.get(lot.reference).push(lot);
     }
   }
+  // Litiges par commande (null si la migration 015 n'est pas appliquée : « Non suivis »).
+  const disputeCounts = await disputeCountsByOrder(db, rows.map((row) => row.order_id));
   return res.json({
-    orders: rows.map((row) => serializeOrder({
-      ...row,
-      production_lots: productionLotsByOrder.get(row.reference) || [],
+    orders: rows.map((row) => ({
+      ...serializeOrder({
+        ...row,
+        production_lots: productionLotsByOrder.get(row.reference) || [],
+      }),
+      disputes: disputeCounts ? disputeCounts.get(row.order_id) : null,
     })),
   });
 }));
@@ -962,6 +1011,7 @@ app.post('/api/orders', requireAuth, requireRole('entrepreneur'), asyncRoute(asy
     });
     await connection.commit();
     transactionStarted = false;
+    await audit(req, 'order.create', { orderReference: rows[0].reference, details: { amount: Number(rows[0].amount) } });
     return res.status(201).json({ order: serializeOrder(rows[0]) });
   } catch (error) {
     if (transactionStarted) await connection.rollback();
@@ -1006,6 +1056,7 @@ app.post('/api/orders/:reference/accept-offer', requireAuth, requireRole('entrep
     });
     await connection.commit();
     transactionStarted = false;
+    await audit(req, 'offer.accept', { orderReference: req.params.reference, details: { materialsReleased } });
     return res.json({ offerAccepted: true, materialsReleased });
   } catch (error) {
     if (transactionStarted) await connection.rollback();
@@ -1080,6 +1131,7 @@ app.post('/api/orders/:reference/shop-link', requireAuth, requireRole('entrepren
   } finally {
     connection.release();
   }
+  await audit(req, 'shop_link.create', { orderReference: req.params.reference, details: { purpose, expiresAt } });
   return res.json({ token, purpose, expiresAt });
 }));
 
@@ -1104,6 +1156,7 @@ app.post('/api/orders/:reference/shop-link/revoke', requireAuth, requireRole('en
       [orders[0].id],
     );
     await connection.commit();
+    await audit(req, 'shop_link.revoke', { orderReference: req.params.reference, details: { revokedCount: result.affectedRows } });
     return res.json({ revokedCount: result.affectedRows });
   } catch (error) {
     await connection.rollback();
@@ -1188,6 +1241,7 @@ app.post('/api/orders/:reference/lots/:lotNumber/delivery-qr', requireAuth, requ
   } finally {
     connection.release();
   }
+  await audit(req, 'delivery_qr.create', { orderReference: req.params.reference, details: { lotNumber, amount, expiresAt } });
   return res.json({ token, lotNumber, amount, expiresAt });
 }));
 
@@ -1233,6 +1287,7 @@ app.post('/api/orders/:reference/lots/:lotNumber/delivery-qr/revoke', requireAut
       [payments[0].id],
     );
     await connection.commit();
+    await audit(req, 'delivery_qr.revoke', { orderReference: req.params.reference, details: { lotNumber: req.params.lotNumber, revokedCount: result.affectedRows } });
     return res.json({ revokedCount: result.affectedRows });
   } catch (error) {
     await connection.rollback();
@@ -1289,6 +1344,7 @@ app.post('/api/public/supplier-delivery/:token/confirm', asyncRoute(async (req, 
     connection.release();
   }
   const delivery = await loadPublicSupplierDelivery(token);
+  await audit(req, 'supplier.delivery_confirm', { actorRole: 'fournisseur', orderReference: delivery?.orderReference, details: { lotNumber: delivery?.lotNumber } });
   return res.json({ delivery });
 }));
 
@@ -1350,6 +1406,7 @@ app.post('/api/public/shop/:token/confirm-arboun', asyncRoute(async (req, res) =
     connection.release();
   }
   const shop = await loadPublicShop(token);
+  await audit(req, 'shop.arboun_confirm', { actorRole: 'boutique', orderReference: shop?.reference });
   return res.json({ shop });
 }));
 
@@ -1427,6 +1484,7 @@ app.post('/api/public/shop/:token/confirm-receipt', asyncRoute(async (req, res) 
     connection.release();
   }
   const shop = await loadPublicShop(token);
+  await audit(req, 'shop.receipt_confirm', { actorRole: 'boutique', orderReference: shop?.reference });
   return res.json({ shop });
 }));
 
@@ -1645,6 +1703,7 @@ app.post(
       }
     }
 
+    await audit(req, 'proof.upload', { orderReference: req.params.reference, target: `preuve #${proofId}`, details: { visionConsent } });
     return res.status(201).json({
       proof: {
         id: proofId,
@@ -1834,6 +1893,7 @@ app.post('/api/review/baya-orders/:reference/approve', requireAuth, requireRole(
     });
     await connection.commit();
     transactionStarted = false;
+    await audit(req, 'review.dossier_approve', { orderReference: req.params.reference, details: { materialsReleased } });
     return res.json({ financeApproved: true, materialsReleased });
   } catch (error) {
     if (transactionStarted) await connection.rollback();
@@ -2000,6 +2060,7 @@ app.post('/api/review/proofs/:proofId/reanalyze', requireAuth, requireRole('fina
 
   analysis = await saveVisionAnalysisCache(fileSha256, analysis);
   await saveProofVisionResult(proofId, analysis, expectedQuantity, analysisReused);
+  await audit(req, 'review.proof_reanalyze', { target: `preuve #${proofId}`, details: { analysisReused } });
   return res.json({
     visionStatus: 'completed',
     analysisReused,
@@ -2159,6 +2220,7 @@ app.post('/api/review/proofs/:proofId/decision', requireAuth, requireRole('finan
       orderReference: orders[0].reference,
     });
     await connection.commit();
+    await audit(req, 'review.proof_decision', { orderReference: orders[0].reference, target: `preuve #${proofId}`, details: { decision, note: note || null } });
     return res.json({
       proof: { id: proofId, status: decision, note: note || null },
       order: { stage: orderStage, status: orderStatus },

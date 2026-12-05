@@ -61,6 +61,9 @@ const SYNONYMS = {
   n7ell: ['ouvrir', 'creer'], 'نحل': ['ouvrir', 'creer'], 'نحلّ': ['ouvrir', 'creer'],
   compte: ['compte'], '7seb': ['compte'], 'حساب': ['compte'], 'كونت': ['compte'], kont: ['compte'],
   'نخدم': ['utiliser'], nekhdem: ['utiliser'], 'ميكرو': ['micro'], mikro: ['micro'], 'صوت': ['voix', 'micro'],
+  'نشكي': ['litige', 'signaler'], nechki: ['litige', 'signaler'], 'شكوى': ['litige'], chekwa: ['litige'],
+  'مشكل': ['litige', 'probleme'], 'مشكلة': ['litige', 'probleme'], mochkel: ['litige', 'probleme'], mochkla: ['litige', 'probleme'],
+  'نزاع': ['litige'], 'خلاف': ['litige'],
   'وين': ['ou'], win: ['ou'], 'نوصل': ['recevoir'], nousel: ['recevoir'], 'ناخذ': ['recevoir', 'recoit', 'solde'], nekhou: ['recevoir', 'recoit', 'solde'],
 };
 

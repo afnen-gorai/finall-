@@ -22,7 +22,7 @@ La boutique doit bloquer 10 % pour confirmer, ce qui rend une fausse commande co
 Empreinte anti-doublon, horodatage et contrôle par le chargé de clientèle. La validation humaine reste possible à tout moment, et le contrôle final est la réception confirmée par la boutique.
 
 ## Litige sur la qualité
-Le solde de 675 DT n'est versé qu'après la réception confirmée par la boutique.
+Le solde de 675 DT n'est versé qu'après la réception confirmée par la boutique. En cas de problème (qualité, quantité, retard, paiement), l'artisane ou le financeur le signalent dans la page « Litiges » ; le financeur le clôture avec une explication.
 
 ## Lire le bon de commande (OCR)
 Baya peut photographier son bon de commande : après consentement, l'IA extrait acheteur, matricule fiscal, article, quantité, prix unitaire, montant et dates. Les valeurs sont modifiables avant l'enregistrement, et la saisie manuelle reste toujours possible si la lecture échoue.
