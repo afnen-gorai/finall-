@@ -99,9 +99,8 @@ const validateOrderDocumentResult = (result) => {
 };
 
 const buildVisionSuggestion = (analysis, expectedQuantity) => {
-  const allowedDifference = expectedQuantity < 10 ? 0 : Math.floor(expectedQuantity * 0.1);
   return analysis.matchesOrder
-    && Math.abs(analysis.articleCount - expectedQuantity) <= allowedDifference
+    && Math.abs(analysis.articleCount - expectedQuantity) <= 2
     && analysis.confidence >= 0.7
     ? 'likely_consistent'
     : 'manual_review';

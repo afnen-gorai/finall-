@@ -87,12 +87,12 @@ test('ne propose une cohérence que si les trois seuils sont respectés', () => 
   }, 12), 'manual_review');
 });
 
-test('adapte la tolérance à la quantité attendue du lot', () => {
+test('tolère au plus deux articles d’écart, quelle que soit la taille du lot', () => {
   const analysis = { matchesOrder: true, confidence: 0.9 };
   assert.equal(buildVisionSuggestion({ ...analysis, articleCount: 27 }, 25), 'likely_consistent');
   assert.equal(buildVisionSuggestion({ ...analysis, articleCount: 28 }, 25), 'manual_review');
-  assert.equal(buildVisionSuggestion({ ...analysis, articleCount: 9 }, 9), 'likely_consistent');
-  assert.equal(buildVisionSuggestion({ ...analysis, articleCount: 10 }, 9), 'manual_review');
+  assert.equal(buildVisionSuggestion({ ...analysis, articleCount: 11 }, 9), 'likely_consistent');
+  assert.equal(buildVisionSuggestion({ ...analysis, articleCount: 12 }, 9), 'manual_review');
 });
 
 test('envoie une photo une fois au modèle configuré avec clé côté serveur', async () => {
