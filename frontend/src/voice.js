@@ -2,6 +2,10 @@
 // Chrome et Edge les fournissent ; ailleurs, les boutons vocaux sont masqués.
 // Attention : la reconnaissance de Chrome / Edge envoie l'audio aux serveurs de Google / Microsoft.
 
+import { canReadAloud, isPermanentMicError, pickVoice, VOICE_PRIORITY } from './voiceRules.mjs';
+
+export { canReadAloud, isPermanentMicError, pickVoice, VOICE_PRIORITY };
+
 const Recognition = typeof window !== 'undefined' ? (window.SpeechRecognition || window.webkitSpeechRecognition) : null;
 
 export const canListen = Boolean(Recognition);
@@ -37,7 +41,8 @@ export function startListening({ lang, onText, onEnd, onError }) {
       network: 'La reconnaissance vocale a besoin d’internet.',
       'language-not-supported': 'Cette langue n’est pas reconnue par ce navigateur.',
     };
-    if (event.error !== 'aborted') onError(messages[event.error] || `Reconnaissance vocale impossible (${event.error}).`);
+    // Le code (event.error) permet à la page de masquer le micro en cas de refus, sans erreur bloquante.
+    if (event.error !== 'aborted') onError(messages[event.error] || `Reconnaissance vocale impossible (${event.error}).`, event.error);
   };
   recognition.onend = () => onEnd(finalText.trim());
   recognition.start();
@@ -88,8 +93,8 @@ export async function startRecording({ onAudio, onLevel, onElapsed, onError }) {
   let stream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
-  } catch (_error) {
-    onError('Micro refusé ou introuvable : autorisez le micro pour ce site (icône à gauche de l’adresse) et vérifiez qu’un micro est branché.');
+  } catch (error) {
+    onError('Micro refusé ou introuvable : autorisez le micro pour ce site (icône à gauche de l’adresse) et vérifiez qu’un micro est branché.', error?.name || 'NotAllowedError');
     onAudio(null);
     return () => {};
   }
@@ -116,7 +121,7 @@ export async function startRecording({ onAudio, onLevel, onElapsed, onError }) {
   recorder.onstop = async () => {
     stream.getTracks().forEach((track) => track.stop());
     context.close();
-    if (!spoke) { onError('Je n’ai rien entendu : le micro ne capte pas de son. Vérifiez le micro choisi par le navigateur (icône à gauche de l’adresse) et parlez plus près.'); onAudio(null); return; }
+    if (!spoke) { onError('Je n’ai rien entendu : le micro ne capte pas de son. Vérifiez le micro choisi par le navigateur (icône à gauche de l’adresse) et parlez plus près.', 'silence'); onAudio(null); return; }
     try {
       onAudio(await toWav16k(new Blob(chunks, { type: recorder.mimeType })));
     } catch (_error) {
@@ -157,6 +162,15 @@ export const speakableText = (text) => String(text)
   .replace(/\s+/g, ' ')
   .trim();
 
+// Voix du navigateur, et suivi de leur chargement (Chrome les charge après coup).
+export function watchVoices(onChange) {
+  if (!canSpeak) return () => {};
+  const update = () => onChange(window.speechSynthesis.getVoices());
+  update();
+  window.speechSynthesis.addEventListener('voiceschanged', update);
+  return () => window.speechSynthesis.removeEventListener('voiceschanged', update);
+}
+
 const voicesReady = () => new Promise((resolve) => {
   const voices = window.speechSynthesis.getVoices();
   if (voices.length) return resolve(voices);
@@ -165,24 +179,6 @@ const voicesReady = () => new Promise((resolve) => {
   setTimeout(done, 1500);
 });
 
-// Une voix par langue de question. Dans chaque groupe, les voix « Natural » / « Online » d'abord.
-// - derja : tunisienne (ar-TN), puis maghrébine (ar-DZ, ar-MA, ar-LY), puis saoudienne, puis toute voix arabe ;
-// - arabe : saoudienne (ar-SA, arabe standard), puis toute voix arabe ;
-// - français : fr-FR, puis tout français.
-export const VOICE_PRIORITY = {
-  derja: [/^ar[-_]TN/i, /^ar[-_](DZ|MA|LY)/i, /^ar[-_]SA/i, /^ar/i],
-  ar: [/^ar[-_]SA/i, /^ar/i],
-  fr: [/^fr[-_]FR/i, /^fr/i],
-};
-export function pickVoice(voices, kind) {
-  const quality = (voice) => (/natural|online|neural/i.test(voice.name) ? 0 : 1);
-  const byQuality = (list) => [...list].sort((a, b) => quality(a) - quality(b));
-  const seen = new Set();
-  const candidates = (VOICE_PRIORITY[kind] || VOICE_PRIORITY.fr)
-    .flatMap((pattern) => byQuality(voices.filter((v) => pattern.test(v.lang))))
-    .filter((voice) => !seen.has(voice) && seen.add(voice));
-  return candidates[0] || null;
-}
 
 export const SPEECH_LABELS = { fr: 'français', ar: 'arabe', derja: 'derja' };
 

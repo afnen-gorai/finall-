@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import {
-  canListen, canRecord, canSpeak, LISTEN_LANGUAGES, SPEECH_LABELS, speak, speechFor, startListening, startRecording, stopSpeaking,
+  canListen, canReadAloud, canRecord, canSpeak, isPermanentMicError, LISTEN_LANGUAGES, SPEECH_LABELS,
+  speak, speechFor, startListening, startRecording, stopSpeaking, watchVoices,
 } from './voice';
 
 const STORAGE_KEY = 'arboun-assistant-history';
@@ -94,6 +95,31 @@ export default function AssistantPage({ token, role }) {
     try { return localStorage.getItem('arboun-assistant-voice-lang') || 'ar-TN'; } catch (_error) { return 'ar-TN'; }
   });
   const [speakingIndex, setSpeakingIndex] = useState(null);
+  const [voices, setVoices] = useState([]);
+  // Micro refusé ou indisponible : le bouton est masqué, le champ texte reste utilisable.
+  const [micBlocked, setMicBlocked] = useState(false);
+  // Langue de la dictée en attente d'envoi : le texte dicté reste modifiable avant « Envoyer ».
+  const [pendingVoice, setPendingVoice] = useState(null);
+  const textareaRef = useRef(null);
+
+  useEffect(() => watchVoices(setVoices), []);
+
+  const micError = (message, code) => {
+    if (isPermanentMicError(code)) {
+      setMicBlocked(true);
+      setListening(false);
+      return;
+    }
+    setError(message);
+  };
+
+  // Le texte reconnu remplit le champ : l'utilisatrice le relit, le corrige si besoin, puis envoie.
+  const fillFromVoice = (text) => {
+    if (!text) return;
+    setDraft(text);
+    setPendingVoice(listenLang);
+    setTimeout(() => textareaRef.current?.focus(), 0);
+  };
   const [transcribing, setTranscribing] = useState(false);
   const [voiceNames, setVoiceNames] = useState({});
   const [micLevel, setMicLevel] = useState(0);
@@ -164,7 +190,7 @@ export default function AssistantPage({ token, role }) {
     if (serverMode) {
       // Enregistrement → WAV 16 kHz → Whisper sur le serveur → question envoyée.
       stopListeningRef.current = await startRecording({
-        onError: setError,
+        onError: micError,
         onLevel: setMicLevel,
         onElapsed: setRecordedMs,
         onAudio: async (wav) => {
@@ -174,9 +200,7 @@ export default function AssistantPage({ token, role }) {
           if (!wav) return;
           setTranscribing(true);
           try {
-            const text = await transcribeOnServer(token, wav, listenLang);
-            setDraft(text);
-            ask(text, { spoken: true });
+            fillFromVoice(await transcribeOnServer(token, wav, listenLang));
           } catch (transcribeError) {
             setError(transcribeError.message);
           } finally {
@@ -189,11 +213,11 @@ export default function AssistantPage({ token, role }) {
     stopListeningRef.current = startListening({
       lang: listenLang,
       onText: setDraft,
-      onError: setError,
+      onError: micError,
       onEnd: (text) => {
         setListening(false);
         stopListeningRef.current = null;
-        if (text) ask(text, { spoken: true });
+        fillFromVoice(text);
       },
     });
   };
@@ -215,9 +239,11 @@ export default function AssistantPage({ token, role }) {
     return () => clearTimeout(retry);
   }, [token]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const ask = async (question, { spoken = false } = {}) => {
+  const ask = async (question, { voiceLang = null } = {}) => {
     const text = question.trim();
     if (!text || busy) return;
+    const spoken = Boolean(voiceLang);
+    setPendingVoice(null);
     stopSpeaking();
     setSpeakingIndex(null);
     setError('');
@@ -227,7 +253,7 @@ export default function AssistantPage({ token, role }) {
     setDraft('');
     setBusy(true);
     try {
-      const result = await postAssistant(token, { message: text, history, ...(spoken ? { voice: listenLang } : {}) });
+      const result = await postAssistant(token, { message: text, history, ...(spoken ? { voice: voiceLang } : {}) });
       const answer = {
         role: 'assistant',
         content: result.answer,
@@ -239,7 +265,9 @@ export default function AssistantPage({ token, role }) {
       setMessages((current) => [...current, answer]);
       // Question posée à la voix : la réponse est lue automatiquement.
       // Index de la réponse : messages d'avant + la question + la réponse.
-      if (spoken && canSpeak) readAloud(answer, messages.length + 1);
+      if (spoken && canSpeak && canReadAloud({ language: answer.language, content: answer.content, voices, serverArabic: Boolean(status?.serverVoices?.ar) })) {
+        readAloud(answer, messages.length + 1);
+      }
       if (result.mode === 'sources_only') setStatus((current) => ({ ...(current || {}), online: false }));
     } catch (requestError) {
       setMessages((current) => current.slice(0, -1));
@@ -289,7 +317,7 @@ export default function AssistantPage({ token, role }) {
             <div key={index} className={`assistant-bubble ${message.role}`}>
               {message.mode === 'sources_only' && <span className="assistant-tag">Mode hors ligne</span>}
               <p dir="auto">{message.content}</p>
-              {message.role === 'assistant' && canSpeak && (
+              {message.role === 'assistant' && canSpeak && canReadAloud({ language: message.language, content: message.content, voices, serverArabic: Boolean(status?.serverVoices?.ar) }) && (
                 <button
                   type="button"
                   className={`assistant-listen ${speakingIndex === index ? 'active' : ''}`}
@@ -334,9 +362,9 @@ export default function AssistantPage({ token, role }) {
 
         <form
           className="assistant-form"
-          onSubmit={(event) => { event.preventDefault(); ask(draft); }}
+          onSubmit={(event) => { event.preventDefault(); ask(draft, { voiceLang: pendingVoice }); }}
         >
-          {(canListen || useServerTranscription) && (
+          {!micBlocked && (canListen || useServerTranscription) && (
             <div className="assistant-voice">
               <button
                 type="button"
@@ -360,20 +388,27 @@ export default function AssistantPage({ token, role }) {
             </div>
           )}
           <textarea
+            ref={textareaRef}
             dir="auto"
             rows={2}
             maxLength={1000}
             value={draft}
             readOnly={listening || transcribing}
             placeholder={transcribing ? 'Transcription… / نكتب في كلامك…' : listening ? 'Je vous écoute… cliquez sur « ■ Arrêter » quand vous avez fini / احكي، ووقت توفى اضغط على « ■ »' : 'Écrivez ou dictez votre question… / اكتب سؤالك… / Ekteb so2alek…'}
-            onChange={(event) => setDraft(event.target.value)}
+            onChange={(event) => {
+              setDraft(event.target.value);
+              if (!event.target.value.trim()) setPendingVoice(null);
+            }}
             onKeyDown={(event) => {
               if (event.key === 'Enter' && !event.shiftKey) {
                 event.preventDefault();
-                ask(draft);
+                ask(draft, { voiceLang: pendingVoice });
               }
             }}
           />
+          {pendingVoice && draft.trim() && !listening && (
+            <p className="assistant-voice-hint" dir="auto">Texte dicté : relisez-le et corrigez-le si besoin, puis « Envoyer ». · راجع الكلام قبل ما تبعث.</p>
+          )}
           <div className="assistant-actions">
             {messages.length > 0 && (
               <button type="button" className="assistant-clear" disabled={busy} onClick={() => { setMessages([]); setError(''); }}>

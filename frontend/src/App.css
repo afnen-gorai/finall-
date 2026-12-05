@@ -698,3 +698,5 @@ tr:last-child td { border-bottom: 0; }
   .dispute-form-grid { grid-template-columns: 1fr; }
   .dispute-item-head { flex-direction: column; }
 }
+.assistant-voice-hint { flex-basis: 100%; order: 3; margin: 0; color: var(--muted); font-size: 11px; }
+.assistant-form { flex-wrap: wrap; }
