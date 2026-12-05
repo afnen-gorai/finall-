@@ -81,20 +81,48 @@ Installation sur la machine qui lance le backend (Windows, macOS ou Linux) :
 
 ```bash
 # 1. Installer Ollama : https://ollama.com/download (il démarre tout seul en arrière-plan)
-ollama pull qwen2.5:7b          # ~4,7 Go ; sur une petite machine : qwen2.5:3b
+ollama pull qwen3.5:9b          # ~6,6 Go, meilleur en derja ; machine modeste : qwen2.5:7b (~4,7 Go)
 ollama pull nomic-embed-text    # optionnel, améliore la recherche
-ollama run qwen2.5:7b "Bonjour"  # test rapide (Ctrl+D pour quitter)
+ollama run qwen3.5:9b "Bonjour"  # test rapide (Ctrl+D pour quitter)
 ```
 
-Puis ajouter dans `.env` les variables `OLLAMA_URL`, `OLLAMA_MODEL`, `OLLAMA_EMBED_MODEL` et `OLLAMA_TIMEOUT_MS` (voir `.env.example`) et redémarrer l’API. Avec un autre modèle (`qwen2.5:3b`), changer `OLLAMA_MODEL`. Aucune migration MySQL n’est nécessaire.
+Puis ajouter dans `.env` les variables `OLLAMA_URL`, `OLLAMA_MODEL`, `OLLAMA_EMBED_MODEL` et `OLLAMA_TIMEOUT_MS` (voir `.env.example`) et redémarrer l’API. Avec un autre modèle (`qwen2.5:7b`), changer `OLLAMA_MODEL` ; pour Qwen3 / Qwen3.5, le backend désactive le mode « réflexion » (`think: false`). Aucune migration MySQL n’est nécessaire.
 
 Fonctionnement :
 - `backend/src/llm.js` appelle l’API locale d’Ollama (`/api/chat`, `/api/embed`, `/api/tags`) avec délai maximal, limites de taille et messages d’erreur lisibles.
 - `backend/src/rag.js` découpe la base de connaissances `backend/knowledge/*.md` (règles, flux, scores, preuves, FAQ, glossaire derja) en passages, puis les retrouve par mots-clés (BM25 avec synonymes derja et arabes) et, si `nomic-embed-text` est installé, par embeddings. Pour enrichir l’assistant, ajouter ou modifier un fichier Markdown dans `backend/knowledge/` (une section `##` = un passage) puis redémarrer l’API.
 - `POST /api/assistant` (jeton Bearer requis) reçoit `{ message, history }` et renvoie `{ answer, sources, mode }`. Pour une entrepreneuse, le backend ajoute un résumé en lecture seule de ses propres commandes ; le LLM n’accède jamais à MySQL. `GET /api/assistant/status` indique si Ollama et le modèle sont disponibles. Limite : 12 questions par minute et par compte, 1 000 caractères par question.
+- Langue de réponse : celle de la question (français, derja en lettres latines, derja en lettres arabes, arabe). Pour la derja et l’arabe, la question est reformulée en français, le modèle répond en français à partir des sources, puis la réponse est traduite (exemples de derja dans `backend/src/assistant.js`). Une traduction qui change un montant, est tronquée ou contient des caractères parasites est refaite (3 essais) ; en dernier recours, l’assistant s’excuse dans la langue de la question et donne la réponse française. La réponse contient alors aussi `answerFr` et `translation` (`ok`, `ok_minor` ou `rejected`).
 - Si Ollama est éteint ou trop lent, la route ne plante pas : elle renvoie `mode: "sources_only"` avec les passages les plus pertinents, et l’interface affiche « Mode hors ligne ».
 
-Sur un processeur sans carte graphique, une réponse de `qwen2.5:7b` peut prendre 30 à 90 secondes : lancez une première question avant la démo pour charger le modèle en mémoire.
+Sur un processeur sans carte graphique, une réponse de `qwen3.5:9b` peut prendre 30 à 90 secondes : lancez une première question avant la démo pour charger le modèle en mémoire.
+
+### Voix (question et réponse orales)
+Sur la page « Assistant IA », le bouton 🎤 enregistre la question (Français ou Derja / عربي) ; l’enregistrement s’arrête seul après un silence et la question part toute seule. Le bouton 🔊 lit la réponse, et une question posée à la voix est lue automatiquement.
+
+Transcription : si Whisper est installé sur le backend, l’audio (WAV 16 kHz mono, converti dans le navigateur) est transcrit localement par `POST /api/assistant/transcribe?lang=ar|fr` (jeton requis, 90 s maximum), avec un vocabulaire derja / Arboun en amorce ; la voix ne quitte pas la machine. Sinon, le navigateur utilise la reconnaissance de Chrome ou Edge (audio envoyé à Google ou Microsoft, et derja mal reconnue). Installer Whisper (Windows, version processeur) :
+
+```bash
+mkdir -p backend/tools/whisper && cd backend/tools/whisper
+curl -L -o w.zip https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip
+unzip w.zip && rm w.zip                  # whisper-cli.exe (éventuellement dans Release/)
+curl -L -O https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin   # ~574 Mo
+```
+
+Autres emplacements : `WHISPER_PATH`, `WHISPER_MODEL`, `WHISPER_THREADS`. `GET /api/assistant/status` indique `serverTranscription`.
+
+Lecture : voix du navigateur si elle existe (Edge propose des voix tunisiennes), sinon voix arabe locale Piper servie par `POST /api/assistant/speech` (jeton requis, renvoie un WAV). La derja en lettres latines n’est lisible par aucune voix : le bouton lit alors la version française. Installer Piper sur la machine du backend (Windows) :
+
+```bash
+mkdir -p backend/tools/piper/voices && cd backend/tools
+curl -L -o piper.zip https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_windows_amd64.zip
+unzip piper.zip && rm piper.zip          # crée backend/tools/piper/piper.exe
+cd piper/voices
+curl -L -O https://huggingface.co/rhasspy/piper-voices/resolve/main/ar/ar_JO/kareem/medium/ar_JO-kareem-medium.onnx
+curl -L -O https://huggingface.co/rhasspy/piper-voices/resolve/main/ar/ar_JO/kareem/medium/ar_JO-kareem-medium.onnx.json
+```
+
+Autres emplacements : variables `PIPER_PATH` et `PIPER_VOICE_AR`. `backend/tools/` est ignoré par Git. `GET /api/assistant/status` indique `serverVoices.ar`.
 
 ## Règles Git : Pull → Branch → Commit → Push → PR
 ```bash

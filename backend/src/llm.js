@@ -2,7 +2,7 @@
 // Le navigateur ne parle jamais directement à Ollama.
 
 const DEFAULT_URL = 'http://localhost:11434';
-const DEFAULT_MODEL = 'qwen2.5:7b';
+const DEFAULT_MODEL = 'qwen3.5:9b';
 const DEFAULT_TIMEOUT_MS = 120000;
 const MAX_PROMPT_CHARS = 24000;
 const MAX_ANSWER_CHARS = 4000;
@@ -27,6 +27,10 @@ const isLoopbackUrl = (value) => {
 function createLlmService({
   baseUrl = process.env.OLLAMA_URL || DEFAULT_URL,
   model = process.env.OLLAMA_MODEL || DEFAULT_MODEL,
+  // Modèle utilisé pour traduire les réponses en derja / arabe (par défaut, le même que model).
+  translateModel = process.env.OLLAMA_TRANSLATE_MODEL || model,
+  // Modèle de secours si le modèle demandé n'est pas (encore) installé dans Ollama. Vide = désactivé.
+  fallbackModel = process.env.OLLAMA_FALLBACK_MODEL ?? '',
   embedModel = process.env.OLLAMA_EMBED_MODEL ?? 'nomic-embed-text',
   timeoutMs = Number(process.env.OLLAMA_TIMEOUT_MS) || DEFAULT_TIMEOUT_MS,
   fetchImpl = globalThis.fetch,
@@ -66,21 +70,32 @@ function createLlmService({
     return data;
   }
 
-  async function chat(messages, { temperature = 0.2, maxTokens = 500 } = {}) {
+  async function chat(messages, { temperature = 0.2, maxTokens = 500, model: callModel = model } = {}) {
     if (!Array.isArray(messages) || messages.length === 0) throw new Error('messages doit être une liste non vide.');
     const totalChars = messages.reduce((sum, message) => sum + String(message.content || '').length, 0);
     if (totalChars > MAX_PROMPT_CHARS) throw new Error('Le contexte envoyé au modèle est trop long.');
 
     const startedAt = Date.now();
-    const data = await post('/api/chat', {
-      model,
+    const request = (name) => post('/api/chat', {
+      model: name,
       messages,
       stream: false,
+      // Qwen3 / Qwen3.5 « réfléchissent » par défaut : inutile ici et beaucoup plus lent.
+      ...(/qwen3/i.test(name) ? { think: false } : {}),
       options: { temperature, num_predict: maxTokens, num_ctx: 8192 },
     });
+    let data;
+    try {
+      data = await request(callModel);
+    } catch (error) {
+      if (!(error instanceof LlmUnavailableError) || error.reason !== 'model_missing' || !fallbackModel || fallbackModel === callModel) throw error;
+      logger.warn?.(`[assistant] ${callModel} absent d'Ollama, repli sur ${fallbackModel}`);
+      callModel = fallbackModel;
+      data = await request(callModel);
+    }
     const content = typeof data?.message?.content === 'string' ? data.message.content.trim() : '';
     if (!content) throw new LlmUnavailableError('empty', 'Le modèle a renvoyé une réponse vide.');
-    logger.info?.(`[assistant] réponse ${model} en ${Date.now() - startedAt} ms (${content.length} caractères)`);
+    logger.info?.(`[assistant] réponse ${callModel} en ${Date.now() - startedAt} ms (${content.length} caractères)`);
     return content.slice(0, MAX_ANSWER_CHARS);
   }
 
@@ -116,7 +131,7 @@ function createLlmService({
     }
   }
 
-  return { chat, embed, status, model, embedModel };
+  return { chat, embed, status, model, translateModel, embedModel };
 }
 
 module.exports = { createLlmService, LlmUnavailableError, isLoopbackUrl };

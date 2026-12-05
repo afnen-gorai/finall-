@@ -11,14 +11,20 @@ const STOPWORDS = new Set(`
 le la les un une des de du d l au aux et ou en a à est sont sur pour par avec dans que qui quoi ce cet cette ces
 se sa son ses mon ma mes ton ta tes notre nos votre vos leur leurs il elle ils elles on je tu nous vous y ne pas plus
 moins tout tous toute toutes comme mais si donc car quel quelle quels quelles est-ce c qu s n m t j me te lui
+fait faites faire font dt
 the a an of to is are what how why when
 w fi ili illi el l3 ena enti howa hiya ya chbih bech b
 في من على الى إلى عن ما هو هي و ان أن هذا هذه شنو باش في
+ماذا اذا لم لا يحدث صار يصير شنوة
 `.split(/\s+/).filter(Boolean));
 
 // Derja (latin/arabe) et arabe vers les mots-clés français de la base.
 const SYNONYMS = {
-  '3arboun': ['arboun'], arbouna: ['arboun'], 'عربون': ['arboun'], 'العربون': ['arboun'], acompte: ['arboun'],
+  '3arboun': ['arboun', 'sequestre', 'bloque'], arbouna: ['arboun'], 'عربون': ['arboun', 'sequestre', 'bloque'],
+  'العربون': ['arboun', 'sequestre', 'bloque'], acompte: ['arboun'],
+  'بوتيك': ['boutique'], 'البوتيك': ['boutique'], boutik: ['boutique'], butik: ['boutique'],
+  'تدفع': ['paie', 'paiement', 'impaye'], 'يدفع': ['paie', 'paiement', 'impaye'], 'دفع': ['paie', 'paiement'],
+  'تخلص': ['paie', 'paiement', 'impaye'], tkhalles: ['paie', 'paiement', 'impaye'],
   flous: ['argent', 'versement'], 'فلوس': ['argent', 'versement'], 'الفلوس': ['argent', 'versement'], fles: ['argent'],
   kredi: ['credit', 'financement'], credi: ['credit', 'financement'], 'كريدي': ['credit', 'financement'],
   'قرض': ['credit', 'financement'], 'تمويل': ['financement'], tamwil: ['financement'],
@@ -30,9 +36,9 @@ const SYNONYMS = {
   'تسليم': ['livraison'], 'التسليم': ['livraison'], taslim: ['livraison'], nsallem: ['livraison'], 'نسلم': ['livraison'],
   'باسبور': ['passeport'], 'جواز': ['passeport'], basbor: ['passeport'], passport: ['passeport'],
   bank: ['banque'], banka: ['banque'], 'بنك': ['banque'], 'البنك': ['banque'], 'بانكة': ['banque'],
-  '9addech': ['montant', 'combien'], qaddech: ['montant', 'combien'], kadech: ['montant', 'combien'], '9adeh': ['montant'],
+  '9addech': ['montant'], qaddech: ['montant'], kadech: ['montant'], '9adeh': ['montant'],
   'قداش': ['montant', 'combien'], 'قدّاش': ['montant', 'combien'], 'كم': ['montant', 'combien'],
-  wa9tech: ['quand'], 'وقتاش': ['quand'], 'متى': ['quand'],
+  wa9tech: ['quand', 'moment'], 'وقتاش': ['quand', 'moment'], 'متى': ['quand', 'moment'],
   chnowa: ['quoi'], chnia: ['quoi'], 'شنوة': ['quoi'], 'شنوّة': ['quoi'], 'شنية': ['quoi'],
   kifech: ['comment', 'etape'], 'كيفاش': ['comment', 'etape'], 'كيف': ['comment'],
   'كوموند': ['commande'], komond: ['commande'], commande: ['commande'], 'طلبية': ['commande'], talabiya: ['commande'],
@@ -50,7 +56,12 @@ const SYNONYMS = {
   'خلاص': ['paiement', 'versement'], 'يخلص': ['paiement', 'versement'], ikhalles: ['paiement', 'versement'],
   nzid: ['deposer', 'ajouter'], nhot: ['deposer'], nab3ath: ['envoyer', 'deposer'], 'نبعث': ['envoyer', 'deposer'],
   'نحط': ['deposer'], tawa: ['maintenant'], ba3d: ['apres'], 'بعد': ['apres'],
-  'وين': ['ou'], win: ['ou'], 'نوصل': ['recevoir'], nousel: ['recevoir'], 'ناخذ': ['recevoir'], nekhou: ['recevoir'],
+  na3mel: ['creer', 'faire'], n3mel: ['creer', 'faire'], 'نعمل': ['creer', 'faire'], 'نعمّل': ['creer', 'faire'],
+  jdida: ['nouvelle', 'nouveau'], jdid: ['nouveau', 'nouvelle'], 'جديدة': ['nouvelle', 'nouveau'], 'جديد': ['nouveau'],
+  n7ell: ['ouvrir', 'creer'], 'نحل': ['ouvrir', 'creer'], 'نحلّ': ['ouvrir', 'creer'],
+  compte: ['compte'], '7seb': ['compte'], 'حساب': ['compte'], 'كونت': ['compte'], kont: ['compte'],
+  'نخدم': ['utiliser'], nekhdem: ['utiliser'], 'ميكرو': ['micro'], mikro: ['micro'], 'صوت': ['voix', 'micro'],
+  'وين': ['ou'], win: ['ou'], 'نوصل': ['recevoir'], nousel: ['recevoir'], 'ناخذ': ['recevoir', 'recoit', 'solde'], nekhou: ['recevoir', 'recoit', 'solde'],
 };
 
 const normalize = (text) => String(text)

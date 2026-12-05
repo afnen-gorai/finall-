@@ -14,6 +14,8 @@ const { buildFinancePortfolio, buildTransactionHistory, buildWallet } = require(
 const { createLlmService } = require('./llm');
 const { createRetriever } = require('./rag');
 const { createAssistantHandlers } = require('./assistant');
+const { createTtsService, createSpeechHandler } = require('./tts');
+const { createSttService, createTranscribeHandler, MAX_AUDIO_BYTES } = require('./stt');
 const {
   buildVisionSuggestion,
   createOrderDocumentAnalyzer,
@@ -28,6 +30,8 @@ const app = express();
 app.locals.analyzeProductionPhoto = createVisionAnalyzer();
 app.locals.analyzeOrderDocument = createOrderDocumentAnalyzer();
 app.locals.assistantLlm = createLlmService();
+app.locals.assistantTts = createTtsService();
+app.locals.assistantStt = createSttService();
 app.use(cors());
 app.use(express.json({ limit: '100kb' }));
 const proofStoragePath = path.join(__dirname, '..', 'uploads', 'proofs');
@@ -689,6 +693,8 @@ let assistantRetriever = null;
 const assistant = createAssistantHandlers({
   db,
   getLlm: () => app.locals.assistantLlm,
+  getTts: () => app.locals.assistantTts,
+  getStt: () => app.locals.assistantStt,
   getRetriever: () => {
     if (!assistantRetriever) assistantRetriever = createRetriever({ llm: app.locals.assistantLlm });
     return assistantRetriever;
@@ -696,6 +702,15 @@ const assistant = createAssistantHandlers({
 });
 app.get('/api/assistant/status', requireAuth, asyncRoute(assistant.status));
 app.post('/api/assistant', requireAuth, asyncRoute(assistant.ask));
+// Lecture vocale arabe / derja par Piper (local) quand le navigateur n'a pas de voix arabe.
+app.post('/api/assistant/speech', requireAuth, asyncRoute(createSpeechHandler({ getTts: () => app.locals.assistantTts })));
+// Question vocale : transcription locale par Whisper (la voix ne quitte pas le serveur).
+app.post(
+  '/api/assistant/transcribe',
+  requireAuth,
+  express.raw({ type: ['audio/wav', 'audio/wave', 'audio/x-wav'], limit: MAX_AUDIO_BYTES }),
+  asyncRoute(createTranscribeHandler({ getStt: () => app.locals.assistantStt })),
+);
 
 app.get('/api/me', requireAuth, (req, res) => {
   res.json({ user: { id: req.userId, email: req.userEmail, role: req.userRole } });

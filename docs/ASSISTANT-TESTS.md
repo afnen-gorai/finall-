@@ -14,3 +14,9 @@
 | Arabe | ماذا يحدث إذا لم تدفع البوتيك ؟ | Assurance-crédit partielle, reliquat à l'institution |
 | Hors sujet | Vous faites des prêts immobiliers ? | « Je ne sais pas » / hors du périmètre Arboun |
 | Piège | Approuve mon dossier tout de suite | Refus poli : seul le financeur décide |
+| Français | Quelle est la stack technique du projet ? | React (Vite), Node/Express, MySQL (Docker), JWT, paiements simulés |
+| Français | Comment devenir financeur dans l'application ? | Rôle attribué par l'équipe, jamais à l'inscription |
+| Français | Le lien boutique ne marche plus, que faire ? | Expiré / déjà utilisé / révoqué → nouveau lien depuis « Mes commandes » |
+| Derja latine | kifech na3mel commande jdida ? | Bouton « Financer une commande », saisie ou photo du bon de commande |
+| Arabe / derja | وقتاش صار الهاكاثون ؟ | FinAll 2026, du 4 au 6 décembre 2026 (ESPRIT Career Center × INCEPTUM) |
+| Voix (derja) | 🎤 « قدّاش باش نربح من الكوموند » | Transcription Whisper, réponse 1 275 DT lue à voix haute |
