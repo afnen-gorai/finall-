@@ -3,6 +3,7 @@ import { QRCodeSVG } from 'qrcode.react';
 import './App.css';
 import AssistantPage from './AssistantPage';
 import DisputesPage from './DisputesPage';
+import AgriSimulationPage from './AgriSimulationPage';
 import { AdminAuditPage, AdminUsersPage } from './AdminPage';
 
 const steps = [
@@ -887,6 +888,9 @@ function AuthenticatedApp() {
             <button className={activePage === 'disputes' ? 'nav-item active' : 'nav-item'} onClick={() => setActivePage('disputes')}>
               <span className="nav-icon">⚑</span> Litiges
             </button>
+            <button className={activePage === 'agri' ? 'nav-item active' : 'nav-item'} onClick={() => setActivePage('agri')}>
+              <span className="nav-icon">☂</span> Simulation agricole
+            </button>
             <button className={activePage === 'history' ? 'nav-item active' : 'nav-item'} onClick={() => setActivePage('history')}>
               <span className="nav-icon">◷</span> Historique
             </button>
@@ -922,6 +926,9 @@ function AuthenticatedApp() {
             </button>
             <button className={activePage === 'disputes' ? 'nav-item active' : 'nav-item'} onClick={() => setActivePage('disputes')}>
               <span className="nav-icon">⚑</span> Litiges
+            </button>
+            <button className={activePage === 'agri' ? 'nav-item active' : 'nav-item'} onClick={() => setActivePage('agri')}>
+              <span className="nav-icon">☂</span> Simulation agricole
             </button>
             <button className={activePage === 'history' ? 'nav-item active' : 'nav-item'} onClick={() => setActivePage('history')}>
               <span className="nav-icon">◷</span> Historique
@@ -1104,6 +1111,7 @@ function AuthenticatedApp() {
               }}
             />
           )}
+          {activePage === 'agri' && user?.role !== 'admin' && <AgriSimulationPage token={token} />}
           {user?.role === 'admin' && activePage === 'admin-users' && <AdminUsersPage token={token} currentUserId={user?.id} />}
           {user?.role === 'admin' && activePage === 'admin-audit' && <AdminAuditPage token={token} />}
           {activePage === 'history' && (
@@ -1217,7 +1225,7 @@ function AuthenticatedApp() {
 }
 
 function pageTitle(page) {
-  return ({ overview: 'Vue d’ensemble', orders: 'Mes commandes', passport: 'Mon passeport', wallet: 'Mon portefeuille', history: 'Historique', review: 'Revue des preuves', assistant: 'Assistant IA', disputes: 'Litiges', 'admin-users': 'Utilisateurs', 'admin-audit': 'Journal d’audit' })[page];
+  return ({ overview: 'Vue d’ensemble', orders: 'Mes commandes', passport: 'Mon passeport', wallet: 'Mon portefeuille', history: 'Historique', review: 'Revue des preuves', assistant: 'Assistant IA', disputes: 'Litiges', agri: 'Simulation agricole', 'admin-users': 'Utilisateurs', 'admin-audit': 'Journal d’audit' })[page];
 }
 
 function PublicShopPage({ token }) {

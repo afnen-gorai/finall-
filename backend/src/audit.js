@@ -21,6 +21,7 @@ const AUDIT_ACTIONS = {
   'admin.role_change': 'Changement de rôle',
   'dispute.open': 'Litige ouvert',
   'dispute.resolve': 'Litige clôturé',
+  'agri.simulate': 'Simulation agricole',
 };
 
 // Ne jamais journaliser de secret : ces clés sont retirées des détails.

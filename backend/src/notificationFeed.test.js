@@ -75,7 +75,8 @@ test('une entrepreneuse ne voit jamais les événements d’une autre ; le finan
   const queries = [];
   const db = { query: async (sql, params) => { queries.push({ sql, params }); return [[]]; } };
   await loadExplainedFeed(db, { userId: 7, role: 'entrepreneur' });
-  const eventQueries = queries.filter(({ sql }) => !/FROM notifications/.test(sql));
+  const isOwnScoped = (sql) => /FROM notifications|FROM agri_simulations/.test(sql);
+  const eventQueries = queries.filter(({ sql }) => !isOwnScoped(sql));
   assert.equal(eventQueries.length, 5);
   for (const { sql, params } of eventQueries) {
     assert.match(sql, /o\.user_id = \?/, sql.slice(0, 60));
@@ -85,9 +86,13 @@ test('une entrepreneuse ne voit jamais les événements d’une autre ; le finan
   assert.match(stored.sql, /WHERE user_id = \?/);
   assert.equal(stored.params[0], 7);
 
+  const agriQuery = queries.find(({ sql }) => /FROM agri_simulations/.test(sql));
+  assert.deepEqual(agriQuery.params, [7], 'simulations agricoles : seulement les siennes');
+
   queries.length = 0;
   await loadExplainedFeed(db, { userId: 3, role: 'finance' });
-  assert.ok(queries.filter(({ sql }) => !/FROM notifications/.test(sql)).every(({ sql }) => !/user_id = \?/.test(sql)));
+  assert.ok(queries.filter(({ sql }) => !isOwnScoped(sql)).every(({ sql }) => !/user_id = \?/.test(sql)));
+  assert.deepEqual(queries.find(({ sql }) => /FROM agri_simulations/.test(sql)).params, [3], 'même le financeur ne voit que ses simulations');
 
   queries.length = 0;
   assert.deepEqual(await loadExplainedFeed(db, { userId: 1, role: 'admin' }), []);

@@ -6,7 +6,7 @@ const formatDt = (value) => `${new Intl.NumberFormat('fr-FR').format(Number(valu
 const iso = (value) => (value ? new Date(value).toISOString() : null);
 
 // Ordre d'affichage quand deux événements ont la même date (même transaction).
-const RANK = { arboun: 1, dossier: 2, lot: 3, payment_lot: 4, payment_materials: 5, receipt: 6, payment_final: 7, dispute: 8, action: 9 };
+const RANK = { arboun: 1, dossier: 2, lot: 3, payment_lot: 4, payment_materials: 5, receipt: 6, payment_final: 7, dispute: 8, agri: 9, action: 10 };
 
 // Notifications enregistrées gardées telles quelles : elles signalent une action à faire et
 // ne correspondent à aucun événement expliqué ci-dessous (pas de doublon dans la cloche).
@@ -139,6 +139,20 @@ function disputeEvents(dispute) {
   return events;
 }
 
+// Simulation agricole : « Proposition agricole » avec sa cause (calculée par le code).
+function agriEvent(row) {
+  return {
+    id: `agri:${row.id}`,
+    type: 'agri',
+    title: 'Proposition agricole',
+    amount: null,
+    reason: row.cause,
+    createdAt: iso(row.created_at),
+    orderReference: null,
+    destination: 'agri',
+  };
+}
+
 function actionEvent(row) {
   return {
     id: `stored:${row.id}`,
@@ -153,7 +167,7 @@ function actionEvent(row) {
 }
 
 // Assemble et trie (du plus ancien au plus récent) les événements déjà chargés. Fonction pure, testée.
-function buildExplainedFeed({ role, orders = [], proofs = [], demoLots = [], payments = [], disputes = [], actions = [] }) {
+function buildExplainedFeed({ role, orders = [], proofs = [], demoLots = [], payments = [], disputes = [], actions = [], simulations = [] }) {
   const events = [];
   for (const order of orders) {
     if (order.buyer_arboun_confirmed_at) events.push(arbounEvent(order));
@@ -167,11 +181,12 @@ function buildExplainedFeed({ role, orders = [], proofs = [], demoLots = [], pay
   }
   for (const dispute of disputes) events.push(...disputeEvents(dispute));
   for (const action of actions) events.push(actionEvent(action));
+  for (const simulation of simulations) events.push(agriEvent(simulation));
 
   const destination = role === 'finance' ? 'review' : 'orders';
   return events
     .filter((event) => event.createdAt)
-    .map((event) => ({ destination: event.type === 'dispute' ? 'disputes' : destination, ...event, message: event.reason }))
+    .map((event) => ({ ...event, destination: event.destination || (event.type === 'dispute' ? 'disputes' : destination), message: event.reason }))
     .sort((a, b) => (Date.parse(a.createdAt) - Date.parse(b.createdAt))
       || (RANK[a.type] - RANK[b.type])
       || ((a.lotNumber ?? 0) - (b.lotNumber ?? 0)));
@@ -222,12 +237,19 @@ async function loadExplainedFeed(db, { userId, role }) {
   } catch (error) {
     if (error.code !== 'ER_NO_SUCH_TABLE') throw error; // litiges non suivis sans la migration 015
   }
+  // Simulations agricoles de l'utilisateur lui-même (migration 016 ; absente = aucune).
+  let simulations = [];
+  try {
+    [simulations] = await db.query('SELECT id, cause, created_at FROM agri_simulations WHERE user_id = ? ORDER BY created_at DESC LIMIT 20', [userId]);
+  } catch (error) {
+    if (error.code !== 'ER_NO_SUCH_TABLE') throw error;
+  }
   const [actions] = await db.query(
     `SELECT id, title, message, destination, order_reference, created_at, event_key
      FROM notifications WHERE user_id = ? AND (${ACTION_EVENT_PREFIXES.map(() => 'event_key LIKE ?').join(' OR ')})`,
     [userId, ...ACTION_EVENT_PREFIXES.map((prefix) => `${prefix}%`)],
   );
-  return buildExplainedFeed({ role, orders, proofs, demoLots, payments, disputes, actions });
+  return buildExplainedFeed({ role, orders, proofs, demoLots, payments, disputes, actions, simulations });
 }
 
 module.exports = { buildExplainedFeed, loadExplainedFeed, ACTION_EVENT_PREFIXES };

@@ -18,6 +18,7 @@ const { createTtsService, createSpeechHandler } = require('./tts');
 const { createSttService, createTranscribeHandler, MAX_AUDIO_BYTES } = require('./stt');
 const { createVoiceService, createVoiceTranscribeHandler } = require('./voiceTranscribe');
 const { loadExplainedFeed } = require('./notificationFeed');
+const { createAgriHandlers } = require('./agriRoutes');
 const { createAuditLogger, createAuditListHandler } = require('./audit');
 const { createAdminHandlers } = require('./admin');
 const { createDisputeHandlers, disputeCountsByOrder, DISPUTE_REASONS } = require('./disputes');
@@ -734,6 +735,11 @@ app.post(
   express.raw({ type: ['audio/*', 'application/octet-stream'], limit: '10mb' }),
   asyncRoute(createVoiceTranscribeHandler({ getVoice: () => app.locals.voiceService })),
 );
+
+// Simulation agricole avec analyse de la pluie (Open-Meteo). Simulation : aucun financement accordé.
+const agri = createAgriHandlers({ db, audit });
+app.post('/api/simulations/agri', requireAuth, asyncRoute(agri.simulate));
+app.get('/api/simulations/agri/latest', requireAuth, asyncRoute(agri.latest));
 
 // Administration : rôles et journal d'audit (rôle admin uniquement).
 const admin = createAdminHandlers({ db, audit });

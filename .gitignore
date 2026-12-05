@@ -11,3 +11,4 @@ __pycache__/
 *.pyc
 backend/tools/
 voice-service/.venv/
+backend/data/
