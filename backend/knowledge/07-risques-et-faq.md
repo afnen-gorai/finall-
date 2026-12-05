@@ -4,25 +4,25 @@
 Avant la livraison, c'est un préfinancement de commande, donc un crédit. Après la réception confirmée, la créance existe et l'institution la rachète : là, c'est de l'affacturage. Ce n'est pas un microcrédit classique : on ne demande pas de garantie matérielle à Baya, on lit ses preuves.
 
 ## Qu'est-ce qui remplace la garantie matérielle ?
-Un mécanisme de réduction progressive du risque, pas une garantie : une preuve de production n'est pas un actif saisissable. Quatre mécanismes : l'arboun bloqué par la boutique (engagement réel), les matières financées par lot (exposition initiale de 750 DT), la rémunération versée lot par lot (150 DT maximum sans preuve) et le plafond d'exposition par profil.
+Un mécanisme de réduction progressive du risque, pas une garantie : une preuve de production n'est pas un actif saisissable. L'offre calcule l'arboun, les tranches de matières, la rémunération par lot et un plafond selon les profils. Dans l'exemple Baya, l'exposition initiale est de 750 DT et la rémunération par lot de 150 DT ; d'autres offres peuvent avoir d'autres montants.
 
 ## Et si Baya ne livre pas ?
-Les matières sont financées lot par lot, sa rémunération ne sort que sur des lots prouvés et un retard se voit dès le lot 1. La perte dépend du moment de l'abandon : 750 DT au démarrage, jusqu'à 3 450 DT après le lot 3, 3 600 DT si les quatre lots sont produits mais jamais livrés. L'assurance-crédit ne couvre pas la non-production. La boutique récupère son arboun.
+Les matières sont financées selon l'offre figée, sa rémunération n'est versée qu'après la preuve de lot approuvée, et un retard peut être visible pendant la production. Pour l'exemple Baya, l'exposition cumulée avant livraison va de 750 DT au démarrage à 3 600 DT après le quatrième lot. Le prototype ne calcule pas l'indemnisation d'assurance ni l'issue contractuelle d'un défaut de livraison.
 
 ## Et si la boutique ne paie pas ?
-L'assurance-crédit transfère une partie de l'impayé selon le taux de couverture, les exclusions et la franchise du contrat. Le reliquat reste à l'institution.
+Le prototype ne calcule ni ne verse d'indemnité d'assurance en cas d'impayé ; les conditions de couverture doivent être confirmées avec un partenaire.
 
 ## Et si la boutique annule ?
-La boutique qui annule sans motif perd son arboun de 450 DT, versé à l'institution.
+Le prototype n'automatise pas la perte ou le remboursement de l'arboun en cas d'annulation ; cela relève d'une revue humaine et des conditions contractuelles.
 
 ## Et si le bon de commande est faux ?
-La boutique doit bloquer 10 % pour confirmer, ce qui rend une fausse commande coûteuse. Ce n'est pas suffisant seul : la vérification d'identité des parties est nécessaire et n'est pas dans le prototype.
+Le taux d'arboun dépend du score acheteur ; pour Baya il est de 10 %. Le blocage ne prouve pas à lui seul l'authenticité du bon : la vérification d'identité des parties n'est pas implémentée dans le prototype.
 
 ## Et si la photo est truquée ?
 Empreinte anti-doublon, horodatage et contrôle par le chargé de clientèle. La validation humaine reste possible à tout moment, et le contrôle final est la réception confirmée par la boutique.
 
 ## Litige sur la qualité
-Le solde de 675 DT n'est versé qu'après la réception confirmée par la boutique. En cas de problème (qualité, quantité, retard, paiement), l'artisane ou le financeur le signalent dans la page « Litiges » ; le financeur le clôture avec une explication.
+Le solde calculé (675 DT dans l'exemple Baya) n'est versé qu'après la réception confirmée par la boutique. Un litige ouvert suspend tout nouveau versement jusqu'à sa clôture par le financeur avec une explication.
 
 ## Lire le bon de commande (OCR)
 Baya peut photographier son bon de commande : après consentement, l'IA extrait acheteur, matricule fiscal, article, quantité, prix unitaire, montant et dates. Les valeurs sont modifiables avant l'enregistrement, et la saisie manuelle reste toujours possible si la lecture échoue.

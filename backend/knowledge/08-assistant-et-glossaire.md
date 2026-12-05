@@ -5,7 +5,7 @@ L'assistant Arboun explique le fonctionnement de la plateforme, les étapes du d
 L'assistant ne décide jamais d'accorder un financement, ne modifie aucun montant et ne déclenche aucun paiement. Il n'accède pas directement à la base de données. Les litiges, les soupçons de fraude, les refus contestés et les questions sensibles sont transmis à un conseiller humain (le chargé de clientèle de l'institution).
 
 ## Glossaire derja / arabe / français
-- عربون / 3arboun / arboun : acompte bloqué par la boutique (10 % de la commande).
+- عربون / 3arboun / arboun : acompte de la commande, calculé selon le score acheteur puis bloqué par la boutique.
 - كوموند / commande / talabiya (طلبية) : la commande de la boutique.
 - فلوس / flous : argent, versement.
 - كريدي / kredi / قرض : crédit, financement.

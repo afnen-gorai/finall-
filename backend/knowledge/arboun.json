@@ -2,7 +2,7 @@
   {
     "id": "trois-conditions",
     "titre": "Les trois conditions avant tout versement",
-    "texte": "Aucun versement au fournisseur ni à l'artisane ne part tant que les trois conditions ne sont pas réunies : l'artisane accepte l'offre dans le détail de sa commande, la boutique bloque l'arboun par son lien sans compte, et le financeur approuve le dossier dans « Dossiers et preuves ». Le backend refuse tout déblocage si une condition manque. Une fois les trois réunies, 750 DT de matières sont versés pour le lot 1.",
+    "texte": "Aucun versement au fournisseur ni à l'artisane ne part tant que les trois conditions ne sont pas réunies : l'artisane accepte une version de l'offre, la boutique bloque l'arboun calculé par son lien sans compte, et le financeur approuve le dossier dans « Dossiers et preuves ». Le backend refuse tout déblocage si une condition manque. Pour l'offre de référence Baya, 750 DT de matières sont versés pour le lot 1.",
     "source": "README.md (Parcours boutique) ; backend/src/index.js (accept-offer, confirm-arboun, baya-orders/approve)"
   },
   {
@@ -26,7 +26,7 @@
   {
     "id": "scores-modeles",
     "titre": "Les deux scores explicables",
-    "texte": "Chaque dossier affiche deux scores : un score acheteur (la boutique paiera-t-elle ?) et un score livraison (l'artisane livrera-t-elle ?). Ce sont deux modèles de régression logistique entraînés sur des données synthétiques reproductibles (graine 42). L'interface indique « Modèle entraîné sur données synthétiques, prototype ». Ce sont des repères, pas une décision automatique : le financeur reste responsable.",
+    "texte": "Chaque dossier affiche deux scores : acheteur et livraison. Ce sont deux régressions logistiques implémentées en JavaScript et entraînées sur 1 000 données synthétiques reproductibles (graine 42). Sur 200 exemples de test, l'exactitude est de 88,5 % pour l'acheteur et 87,0 % pour la livraison ; les ROC-AUC exportés sont 0,954 et 0,948. Données synthétiques, prototype : les modèles retrouvent en partie les règles du générateur et n'ont pas de performance prédictive réelle établie ; coefficients à réapprendre sur le pilote. Le financeur reste responsable de sa décision.",
     "source": "README.md ; backend/models/ ; backend/scripts/train-scores.js"
   },
   {
@@ -38,14 +38,14 @@
   {
     "id": "nombre-de-lots",
     "titre": "Deux ou quatre lots selon le score livraison",
-    "texte": "Le barème livraison recommande deux lots si le score atteint 80 et que l'artisane compte au moins deux livraisons à temps ; quatre lots si le score est de 50 ou plus ; sous 50, l'artisane n'est pas éligible selon le barème indicatif.",
+    "texte": "Le moteur prévoit deux lots si le score livraison atteint 80, avec au moins deux livraisons à temps et une commande comparable déjà honorée. Un score de 50 à 64 donne quatre lots avec matières fractionnées ; les autres scores d'au moins 65 donnent quatre lots. Sous 50, l'offre est refusée selon le barème indicatif.",
     "source": "backend/src/scores.js (deliveryLotCount)"
   },
   {
     "id": "lots-versements",
     "titre": "Le financement lot par lot",
-    "texte": "La commande de Baya (100 sacs) est découpée en 4 lots de 25 sacs. Chaque lot approuvé verse 150 DT à Baya et finance 750 DT de matières pour le lot suivant, sauf après le lot 4. Le total des matières reste 3 000 DT. Chaque approbation finance uniquement le lot correspondant dans le registre simulé.",
-    "source": "README.md ; backend/schema.sql (order_production_lots : quantity = 25, payout_amount = 150)"
+    "texte": "Pour l'offre de référence Baya, 100 sacs sont découpés en 4 lots de 25 ; chaque lot approuvé verse 150 DT à Baya et finance 750 DT de matières pour le suivant, sauf après le lot 4. Ces montants ne sont pas universels : l'offre acceptée contient les montants matière et rémunération propres à chaque lot, et chaque approbation écrit uniquement le versement correspondant dans le registre simulé.",
+    "source": "README.md ; backend/src/offer.js ; backend/src/index.js (approved lot payouts)"
   },
   {
     "id": "exposition",
@@ -68,7 +68,7 @@
   {
     "id": "tolerance-comptage",
     "titre": "Tolérance de comptage sur la photo",
-    "texte": "Quand l'analyse d'image est utilisée, elle compte les articles visibles et la suggestion n'est favorable que si trois seuils sont respectés : l'écart avec la quantité attendue du lot est nul quand moins de 10 articles sont attendus, sinon il reste dans 10 % arrondis vers le bas ; la photo correspond à la commande ; la confiance atteint au moins 0,7. Pour un lot de 25 sacs, l'écart toléré est de 2 sacs. Ce n'est qu'une suggestion : le financeur décide.",
+    "texte": "Quand l'analyse d'image est utilisée, un écart de plus de deux articles entre le compte visible et la quantité attendue envoie la photo en revue manuelle. Une suggestion favorable exige aussi que la photo corresponde à la commande et que la confiance atteigne au moins 0,7. Pour un lot de 25 sacs, l'écart toléré est de 2 sacs. Ce n'est qu'une suggestion : le financeur décide.",
     "source": "backend/src/vision.js (buildVisionSuggestion)"
   },
   {

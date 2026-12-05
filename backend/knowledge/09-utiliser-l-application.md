@@ -12,10 +12,10 @@ Sur la page d'accueil, « Créer mon compte » ouvre l'inscription (e-mail et mo
 - « Assistant IA » : ce chat, en français, arabe ou derja, à l'écrit ou à la voix.
 
 ## Demander un financement (nouvelle commande)
-Le bouton « Financer une commande » ouvre le formulaire « Nouveau projet ». On y saisit la commande : titre, type d'article, quantité, prix unitaire, montant, acheteur et dates. Pour aller plus vite, on peut photographier le bon de commande : après un consentement explicite, l'image est lue par l'IA (Gemini) pour pré-remplir les champs, qui restent modifiables. La quantité, le prix, le montant et les dates sont contrôlés. Si la lecture échoue ou si l'on refuse l'envoi, la saisie manuelle reste disponible.
+Le bouton « Financer une commande » ouvre le formulaire « Nouveau projet ». On y saisit la commande : titre, type d'article, quantité, prix unitaire, montant, coût des matières, acheteur et dates. Le coût des matières permet de calculer une offre. Pour aller plus vite, on peut photographier le bon de commande : après un consentement explicite, l'image est lue par l'IA (Gemini) pour pré-remplir les champs, qui restent modifiables. La quantité, le prix, le montant et les dates sont contrôlés. Si la lecture échoue ou si l'on refuse l'envoi, la saisie manuelle reste disponible.
 
 ## Accepter l'offre et partager le lien boutique
-Dans « Mes commandes », le détail de la commande affiche l'offre : coût du financement (225 DT pour Baya) et net estimé (1 275 DT). Baya l'accepte d'un bouton. Elle génère ensuite un lien d'arboun à envoyer à la boutique, qui l'ouvre sans compte pour bloquer l'arboun. Créer un nouveau lien révoque les précédents ; un lien expire après 24 heures et ne sert qu'une fois. Après la production des quatre lots, un lien de réception distinct permet à la boutique de confirmer la livraison.
+Dans « Mes commandes », le détail affiche l'offre calculée, ses lots, matières, coût, net, solde et plafond. Pour l'exemple Baya, le coût de financement est de 225 DT et le net de 1 275 DT. L'artisane accepte une version d'offre d'un bouton. Elle génère ensuite un lien d'arboun calculé à envoyer à la boutique, qui l'ouvre sans compte. Créer un nouveau lien révoque les précédents ; un lien expire après 24 heures et ne sert qu'une fois. Après validation du nombre de lots prévu, un lien de réception distinct permet à la boutique de confirmer la livraison.
 
 ## Déposer une photo de lot : deux modes
 Au dépôt d'une photo (JPG, PNG ou WEBP, 5 Mo maximum) sur le lot actif, l'écran « Choisir le mode de vérification » propose :
