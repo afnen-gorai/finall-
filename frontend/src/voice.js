@@ -17,7 +17,8 @@ export function startListening({ lang, onText, onEnd, onError }) {
   const recognition = new Recognition();
   recognition.lang = lang;
   recognition.interimResults = true;
-  recognition.continuous = false;
+  // Arrêt manuel : la reconnaissance continue pendant les pauses, jusqu'au clic sur « Arrêter ».
+  recognition.continuous = true;
   recognition.maxAlternatives = 1;
   let finalText = '';
   recognition.onresult = (event) => {
@@ -40,7 +41,8 @@ export function startListening({ lang, onText, onEnd, onError }) {
   };
   recognition.onend = () => onEnd(finalText.trim());
   recognition.start();
-  return () => recognition.abort();
+  // stop() (et non abort()) : le texte déjà dicté est gardé et la question part.
+  return () => recognition.stop();
 }
 
 export const canRecord = typeof window !== 'undefined' && Boolean(navigator.mediaDevices?.getUserMedia) && 'MediaRecorder' in window;
@@ -78,9 +80,11 @@ async function toWav16k(blob) {
   }
 }
 
-// Enregistre au micro et s'arrête seul après ~1,5 s de silence (ou 30 s maximum).
+// Enregistre au micro jusqu'au clic sur « Arrêter » (arrêt manuel, les pauses ne coupent pas).
+// Sécurité : arrêt automatique après MAX_RECORDING_MS (durée maximale acceptée par le serveur).
+export const MAX_RECORDING_MS = 90000;
 // onAudio reçoit le WAV 16 kHz ; renvoie une fonction d'arrêt manuel.
-export async function startRecording({ onAudio, onLevel, onError }) {
+export async function startRecording({ onAudio, onLevel, onElapsed, onError }) {
   let stream;
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
@@ -98,7 +102,6 @@ export async function startRecording({ onAudio, onLevel, onError }) {
   const samples = new Float32Array(analyser.fftSize);
   const startedAt = Date.now();
   let spoke = false;
-  let lastVoice = Date.now();
   let timer = null;
   let stopped = false;
 
@@ -137,9 +140,9 @@ export async function startRecording({ onAudio, onLevel, onError }) {
       return;
     }
     const threshold = Math.max(0.006, noiseFloor * 3);
-    if (rms > threshold) { spoke = true; lastVoice = Date.now(); }
-    const silentFor = Date.now() - lastVoice;
-    if ((spoke && silentFor > 1500) || elapsed > 30000 || (!spoke && elapsed > 10000)) stop();
+    if (rms > threshold) spoke = true;
+    onElapsed?.(elapsed);
+    if (elapsed > MAX_RECORDING_MS) stop();
   }, 100);
 
   recorder.start();
@@ -162,24 +165,40 @@ const voicesReady = () => new Promise((resolve) => {
   setTimeout(done, 1500);
 });
 
-// Voix préférée : tunisienne, puis toute voix arabe ; française pour le français. Les voix « Natural » / « Online » d'abord.
-function pickVoice(voices, lang) {
+// Une voix par langue de question. Dans chaque groupe, les voix « Natural » / « Online » d'abord.
+// - derja : tunisienne (ar-TN), puis maghrébine (ar-DZ, ar-MA, ar-LY), puis saoudienne, puis toute voix arabe ;
+// - arabe : saoudienne (ar-SA, arabe standard), puis toute voix arabe ;
+// - français : fr-FR, puis tout français.
+export const VOICE_PRIORITY = {
+  derja: [/^ar[-_]TN/i, /^ar[-_](DZ|MA|LY)/i, /^ar[-_]SA/i, /^ar/i],
+  ar: [/^ar[-_]SA/i, /^ar/i],
+  fr: [/^fr[-_]FR/i, /^fr/i],
+};
+export function pickVoice(voices, kind) {
   const quality = (voice) => (/natural|online|neural/i.test(voice.name) ? 0 : 1);
-  const candidates = lang === 'ar'
-    ? [...voices.filter((v) => /^ar-TN/i.test(v.lang)).sort((a, b) => quality(a) - quality(b)),
-      ...voices.filter((v) => /^ar/i.test(v.lang)).sort((a, b) => quality(a) - quality(b))]
-    : [...voices.filter((v) => /^fr-FR/i.test(v.lang)).sort((a, b) => quality(a) - quality(b)),
-      ...voices.filter((v) => /^fr/i.test(v.lang))];
+  const byQuality = (list) => [...list].sort((a, b) => quality(a) - quality(b));
+  const seen = new Set();
+  const candidates = (VOICE_PRIORITY[kind] || VOICE_PRIORITY.fr)
+    .flatMap((pattern) => byQuality(voices.filter((v) => pattern.test(v.lang))))
+    .filter((voice) => !seen.has(voice) && seen.add(voice));
   return candidates[0] || null;
 }
 
-// Que lire, et avec quelle voix, selon la langue de la réponse.
-// La derja en lettres latines (« 3 », « 7 », « 9 ») n'est lisible par aucune voix : on lit la version française.
+export const SPEECH_LABELS = { fr: 'français', ar: 'arabe', derja: 'derja' };
+
+// Que lire, et avec quelle voix, selon la langue de la question (= langue de la réponse).
+// La derja en lettres latines (« 3 », « 7 », « 9 ») n'est lisible par aucune voix : on lit sa version
+// en lettres arabes (message.speechText, demandée au serveur), sinon la version française.
 export function speechFor(message) {
-  if (message.language === 'derja') return { text: message.answerFr || message.content, lang: 'fr', note: 'lu en français' };
-  if (message.language === 'ar' || message.language === 'derja_ar') return { text: message.content, lang: 'ar' };
-  if (/[؀-ۿ]/.test(message.content)) return { text: message.content, lang: 'ar' };
-  return { text: message.content, lang: 'fr' };
+  if (message.language === 'derja') {
+    return message.speechText
+      ? { text: message.speechText, kind: 'derja' }
+      : { text: message.answerFr || message.content, kind: 'fr', fallback: true };
+  }
+  if (message.language === 'derja_ar') return { text: message.content, kind: 'derja' };
+  if (message.language === 'ar') return { text: message.content, kind: 'ar' };
+  if (/[؀-ۿ]/.test(message.content)) return { text: message.content, kind: 'ar' };
+  return { text: message.content, kind: 'fr' };
 }
 
 let currentAudio = null;
@@ -203,14 +222,18 @@ async function playServerSpeech(fetchSpeech, text, lang, { onEnd, onError }) {
 }
 
 // fetchSpeech (optionnel) : demande l'audio au backend quand le navigateur n'a pas la voix voulue.
-export async function speak({ text, lang }, { onEnd, onError, fetchSpeech } = {}) {
+// onVoice(nom) indique la voix réellement utilisée (navigateur ou « voix du serveur »).
+export async function speak({ text, kind }, { onEnd, onError, onVoice, fetchSpeech } = {}) {
   stopSpeaking();
+  const lang = kind === 'fr' ? 'fr' : 'ar';
   const voices = await voicesReady();
-  const voice = pickVoice(voices, lang);
+  const voice = pickVoice(voices, kind);
   if (!voice && lang === 'ar' && fetchSpeech) {
+    onVoice?.('voix arabe du serveur');
     await playServerSpeech(fetchSpeech, text, lang, { onEnd, onError });
     return;
   }
+  if (voice) onVoice?.(`${voice.name} (${voice.lang})`);
   if (!voice) {
     onError?.(lang === 'ar'
       ? 'Aucune voix arabe disponible : utilisez Microsoft Edge, ou installez la voix arabe du serveur (README, section Voix).'
