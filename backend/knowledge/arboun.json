@@ -1,0 +1,158 @@
+[
+  {
+    "id": "trois-conditions",
+    "titre": "Les trois conditions avant tout versement",
+    "texte": "Aucun versement au fournisseur ni à l'artisane ne part tant que les trois conditions ne sont pas réunies : l'artisane accepte l'offre dans le détail de sa commande, la boutique bloque l'arboun par son lien sans compte, et le financeur approuve le dossier dans « Dossiers et preuves ». Le backend refuse tout déblocage si une condition manque. Une fois les trois réunies, 750 DT de matières sont versés pour le lot 1.",
+    "source": "README.md (Parcours boutique) ; backend/src/index.js (accept-offer, confirm-arboun, baya-orders/approve)"
+  },
+  {
+    "id": "arboun-definition",
+    "titre": "L'arboun bloqué par la boutique",
+    "texte": "L'arboun est l'acompte que la boutique bloque en séquestre pour sceller la commande. Pour la commande de Baya (4 500 DT), il vaut 450 DT, soit 10 %. Le blocage est enregistré comme opération simulée « bloqué en séquestre ». À la confirmation de réception, le journal enregistre la libération de l'arboun séquestré.",
+    "source": "README.md ; backend/schema.sql (simulated_payments : arboun_locked, arboun_released)"
+  },
+  {
+    "id": "arboun-taux-bareme",
+    "titre": "Taux d'arboun et prime selon le score acheteur",
+    "texte": "Le barème acheteur fixe l'arboun et la prime d'assurance : score de 80 ou plus, arboun 10 % et prime 2 % ; de 65 à 79, arboun 15 % et prime 2,5 % ; de 50 à 64, arboun 20 % et prime 3 % ; sous 50, pas de financement. Ce barème est indicatif et le financeur décide.",
+    "source": "backend/src/scores.js (buyerTerms)"
+  },
+  {
+    "id": "score-88",
+    "titre": "Score de la boutique de démonstration",
+    "texte": "La boutique de démonstration, Maison Yasmine Déco à Tunis, obtient 88 au score acheteur. Son profil utilisé par le modèle : 6 ans d'ancienneté, 14 commandes honorées, un retard moyen de 0 jour et aucun retard. Avec 88, le barème donne un arboun de 10 % et une prime de 2 %, sans modifier les montants de l'offre.",
+    "source": "backend/src/scores.test.js ; README.md"
+  },
+  {
+    "id": "scores-modeles",
+    "titre": "Les deux scores explicables",
+    "texte": "Chaque dossier affiche deux scores : un score acheteur (la boutique paiera-t-elle ?) et un score livraison (l'artisane livrera-t-elle ?). Ce sont deux modèles de régression logistique entraînés sur des données synthétiques reproductibles (graine 42). L'interface indique « Modèle entraîné sur données synthétiques, prototype ». Ce sont des repères, pas une décision automatique : le financeur reste responsable.",
+    "source": "README.md ; backend/models/ ; backend/scripts/train-scores.js"
+  },
+  {
+    "id": "score-plancher",
+    "titre": "Artisane sans historique : le plancher de 65",
+    "texte": "Une artisane sans historique de livraison n'est pas notée par le modèle livraison : le plancher de 65 est appliqué, sans score modèle. Ce plancher recommande au plus quatre lots, à confirmer manuellement avant toute décision.",
+    "source": "backend/src/scores.js (analyzeDossier)"
+  },
+  {
+    "id": "nombre-de-lots",
+    "titre": "Deux ou quatre lots selon le score livraison",
+    "texte": "Le barème livraison recommande deux lots si le score atteint 80 et que l'artisane compte au moins deux livraisons à temps ; quatre lots si le score est de 50 ou plus ; sous 50, l'artisane n'est pas éligible selon le barème indicatif.",
+    "source": "backend/src/scores.js (deliveryLotCount)"
+  },
+  {
+    "id": "lots-versements",
+    "titre": "Le financement lot par lot",
+    "texte": "La commande de Baya (100 sacs) est découpée en 4 lots de 25 sacs. Chaque lot approuvé verse 150 DT à Baya et finance 750 DT de matières pour le lot suivant, sauf après le lot 4. Le total des matières reste 3 000 DT. Chaque approbation finance uniquement le lot correspondant dans le registre simulé.",
+    "source": "README.md ; backend/schema.sql (order_production_lots : quantity = 25, payout_amount = 150)"
+  },
+  {
+    "id": "exposition",
+    "titre": "Exposition cumulée du financeur",
+    "texte": "L'exposition cumulée affichée au financeur sur la commande de Baya évolue à 750, 1 650, 2 550, 3 450 puis 3 600 DT au fil des lots. Elle additionne les matières versées au fournisseur et les versements de lots à l'artisane.",
+    "source": "README.md ; backend/src/index.js (funded_exposure)"
+  },
+  {
+    "id": "cout-financement",
+    "titre": "Le coût du financement : frais et prime",
+    "texte": "Le coût du financement s'ajoute en frais (3 % du montant) et en prime d'assurance (selon le barème acheteur, 3 % au maximum). Pour Baya, 4 500 DT avec une prime de 2 % : 135 DT de frais et 90 DT de prime, soit 225 DT, affichés dans l'offre avant son acceptation.",
+    "source": "backend/src/financing.js ; backend/scripts/seed-demo.js (financingCost: 225)"
+  },
+  {
+    "id": "net-baya",
+    "titre": "Ce que Baya reçoit",
+    "texte": "L'offre affiche un net de 1 275 DT pour Baya : 150 DT par lot validé pendant la production (600 DT pour les 4 lots), puis 675 DT à la livraison, versés quand la boutique confirme la réception. L'argent des matières ne passe pas par Baya : il est versé directement au fournisseur.",
+    "source": "backend/scripts/seed-demo.js (sellerNetAmount: 1275) ; backend/src/wallet.js"
+  },
+  {
+    "id": "tolerance-comptage",
+    "titre": "Tolérance de comptage sur la photo",
+    "texte": "Quand l'analyse d'image est utilisée, elle compte les articles visibles et la suggestion n'est favorable que si trois seuils sont respectés : l'écart avec la quantité attendue du lot est nul quand moins de 10 articles sont attendus, sinon il reste dans 10 % arrondis vers le bas ; la photo correspond à la commande ; la confiance atteint au moins 0,7. Pour un lot de 25 sacs, l'écart toléré est de 2 sacs. Ce n'est qu'une suggestion : le financeur décide.",
+    "source": "backend/src/vision.js (buildVisionSuggestion)"
+  },
+  {
+    "id": "consentement-photo",
+    "titre": "Consentement avant l'analyse d'une photo",
+    "texte": "Au dépôt d'une photo, l'entrepreneuse choisit une revue manuelle sans transmission externe, ou consent explicitement à son analyse par Gemini Flash. Le consentement est enregistré avant l'appel. L'interface prévient que le niveau gratuit de Gemini peut utiliser les contenus transmis pour améliorer les produits Google. En cas de panne, la preuve reste disponible pour un examen manuel.",
+    "source": "README.md ; backend/src/index.js (visionConsent)"
+  },
+  {
+    "id": "photo-formats",
+    "titre": "Déposer la photo d'un lot",
+    "texte": "La preuve d'un lot est une photo JPG, PNG ou WEBP de 5 Mo au maximum, déposée sur le lot actif de la commande. Les photos sont conservées hors du dossier servi publiquement ; seul le propriétaire de la commande ou le financeur peut les télécharger.",
+    "source": "README.md ; backend/src/index.js (uploadProof, identifyImage)"
+  },
+  {
+    "id": "doublon-photo",
+    "titre": "Photo en double",
+    "texte": "Chaque photo de preuve est identifiée par son empreinte SHA-256. Une empreinte déjà rencontrée signale seulement un doublon possible au financeur, sans bloquer ni influencer sa décision.",
+    "source": "README.md ; backend/src/index.js"
+  },
+  {
+    "id": "refus-lot",
+    "titre": "Lot refusé",
+    "texte": "Le financeur peut refuser la photo d'un lot ; le refus exige un motif. L'entrepreneuse peut alors soumettre une nouvelle photo du même lot. Les décisions sont rattachées au compte du financeur.",
+    "source": "README.md ; backend/src/index.js (review/proofs/:proofId/decision)"
+  },
+  {
+    "id": "role-financeur",
+    "titre": "Le rôle du financeur",
+    "texte": "Le financeur approuve les dossiers avant tout décaissement, puis examine les preuves de production et approuve ou refuse chaque lot avec un commentaire. Les scores, l'analyse d'image et l'aide à la revue ne sont que des repères : c'est lui qui décide. Le rôle financeur n'est jamais proposé à l'inscription ; il est attribué par l'équipe.",
+    "source": "README.md ; backend/src/index.js (requireRole('finance')) ; backend/src/admin.js"
+  },
+  {
+    "id": "aide-revue",
+    "titre": "Aide à la revue du financeur",
+    "texte": "L'aide à la revue produit des repères factuels pour le financeur : date de livraison, montant d'arboun déclaré, refus antérieurs de la commande et disponibilité d'un historique terminé. Ce sont des règles déterministes, pas un modèle d'apprentissage ; elles ne calculent pas de score de crédit et n'utilisent ni le genre, ni l'adresse, ni l'e-mail.",
+    "source": "ai/README.md ; ai/review-assistant.js"
+  },
+  {
+    "id": "paiements-simules",
+    "titre": "Paiements simulés",
+    "texte": "Tous les paiements du prototype sont simulés : ils sont consignés comme événements dans un registre et n'initient aucun transfert d'argent réel. Les reçus de l'historique rappellent qu'il s'agit d'opérations simulées, pas de justificatifs bancaires.",
+    "source": "README.md ; backend/schema.sql (simulated_payments)"
+  },
+  {
+    "id": "portefeuille",
+    "titre": "Mon portefeuille",
+    "texte": "Le portefeuille est en lecture seule : ses montants sont calculés depuis le journal des paiements simulés et l'état du dossier, jamais depuis l'analyse. La ligne de couverture d'assurance est une information à montant nul, pas un décaissement.",
+    "source": "README.md ; backend/src/wallet.js"
+  },
+  {
+    "id": "passeport",
+    "titre": "Le passeport de fiabilité",
+    "texte": "Le passeport présente les faits des commandes terminées : livraison prévue et constatée, retards, confirmation de la boutique, dernière preuve et litiges signalés. Il ne contient pas de score de solvabilité. Il peut être imprimé ou enregistré en PDF à l'initiative de l'entrepreneuse ; il ne constitue ni une note de solvabilité ni une garantie de financement.",
+    "source": "README.md ; frontend/src/App.jsx (PassportPage)"
+  },
+  {
+    "id": "lien-boutique",
+    "titre": "Les liens de la boutique",
+    "texte": "La boutique agit sans compte, par des liens : un lien d'arboun et un lien de réception, distincts. Ils sont à usage unique, expirent après 24 heures et sont stockés sous forme hachée ; créer un nouveau lien révoque les précédents. Une confirmation déjà utilisée est refusée.",
+    "source": "README.md ; backend/src/index.js (shop-link)"
+  },
+  {
+    "id": "qr-fournisseur",
+    "titre": "Le QR du fournisseur",
+    "texte": "Pour chaque lot dont les matières sont financées, l'artisane peut générer un QR à montrer au fournisseur, qui confirme la livraison des matières sans compte. Le QR est à usage unique, expire après 24 heures et est révocable. Cette confirmation sert au suivi et ne bloque ni les paiements ni le dépôt des photos.",
+    "source": "README.md ; backend/src/index.js (delivery-qr)"
+  },
+  {
+    "id": "bon-de-commande",
+    "titre": "Lire le bon de commande",
+    "texte": "Après un consentement explicite, la photo d'un bon de commande est envoyée à Gemini pour extraire ses champs. Les valeurs restent modifiables avant l'enregistrement ; la quantité, le prix unitaire, le montant et les dates sont contrôlés, et la saisie manuelle reste disponible si la lecture échoue.",
+    "source": "README.md ; backend/src/vision.js (createOrderDocumentAnalyzer)"
+  },
+  {
+    "id": "litiges",
+    "titre": "Les litiges",
+    "texte": "L'entrepreneuse peut signaler un litige sur ses commandes (qualité, quantité, retard, paiement ou autre) ; le financeur peut aussi en signaler. Seul le financeur clôture un litige, résolu ou rejeté, avec une explication obligatoire. Les litiges sont comptés dans le passeport mais ne modifient pas automatiquement le score acheteur.",
+    "source": "backend/src/disputes.js ; README.md"
+  },
+  {
+    "id": "assistant-limites",
+    "titre": "Ce que l'assistant ne fait pas",
+    "texte": "L'assistant explique le parcours et l'état des commandes à partir des documents Arboun. Il ne décide jamais d'accorder un financement, ne modifie aucun montant et ne déclenche aucun paiement. Les litiges, soupçons de fraude, refus contestés et questions sensibles vont à un conseiller humain.",
+    "source": "backend/src/assistant.js (buildSystemPrompt)"
+  }
+]

@@ -181,14 +181,15 @@ function createGeminiJsonAnalyzer({
             },
             body: JSON.stringify({
               contents: [{
+                // L'image est facultative : le même client sert aux demandes texte (createGeminiTextJson).
                 parts: [
                   { text: prompt },
-                  {
+                  ...(imageBuffer ? [{
                     inlineData: {
                       mimeType,
                       data: imageBuffer.toString('base64'),
                     },
-                  },
+                  }] : []),
                 ],
               }],
               generationConfig: {
@@ -273,6 +274,15 @@ Ne devine pas ce que tu ne vois pas.`;
   };
 }
 
+// Demande texte → JSON avec le même client Gemini que la vision (même clé, même délai, même relance unique).
+// Ne jamais y mettre d'e-mail, de mot de passe ni d'identifiant technique.
+function createGeminiTextJson(options = {}) {
+  const ask = createGeminiJsonAnalyzer({ retries: 1, ...options });
+  return async function askGeminiJson(prompt, { onRetry } = {}) {
+    return ask({ prompt, onRetry });
+  };
+}
+
 function createOrderDocumentAnalyzer(options = {}) {
   const analyzeImage = createGeminiJsonAnalyzer(options);
   return async function analyzeOrderDocument({ imageBuffer, mimeType }) {
@@ -292,6 +302,7 @@ module.exports = {
   VisionAnalysisError,
   buildVisionSuggestion,
   classifyGeminiError,
+  createGeminiTextJson,
   createOrderDocumentAnalyzer,
   createVisionAnalyzer,
   redactVisionDiagnostic,

@@ -210,4 +210,4 @@ function createRetriever({ llm = null, dir = KNOWLEDGE_DIR, logger = console } =
   return { search, glossary, size: index.chunks.length };
 }
 
-module.exports = { createRetriever, tokenize, loadChunks };
+module.exports = { createRetriever, tokenize, loadChunks, buildIndex, bm25 };
