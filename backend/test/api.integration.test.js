@@ -444,10 +444,19 @@ test('API end-to-end avec MySQL', {
       assert.equal(rejected.status, 200);
       assert.equal((await rejected.json()).order.stage, 0);
       const entrepreneurProofNotifications = await request('/api/notifications', { token: tokens.entrepreneur });
-      assert.ok((await entrepreneurProofNotifications.json()).notifications.some(
+      const entrepreneurProofNotificationData = await entrepreneurProofNotifications.json();
+      assert.ok(entrepreneurProofNotificationData.notifications.some(
         (notification) => notification.title === 'Preuve refusée'
           && notification.orderReference === orderReference,
       ));
+      // Notifications expliquées : le refus porte sa raison, et une autre entrepreneuse ne voit rien de cette commande.
+      const explainedRejection = entrepreneurProofNotificationData.explained.find(
+        (event) => event.orderReference === orderReference && /refusé/.test(event.title),
+      );
+      assert.ok(explainedRejection, 'le refus apparaît dans le fil expliqué');
+      assert.ok(explainedRejection.reason && explainedRejection.createdAt);
+      const otherExplained = (await (await request('/api/notifications', { token: tokens.otherEntrepreneur })).json()).explained;
+      assert.ok(!otherExplained.some((event) => event.orderReference === orderReference));
 
       const afterRejection = await request('/api/orders', { token: tokens.entrepreneur });
       const rejectedOrder = (await afterRejection.json()).orders.find((item) => item.id === orderReference);

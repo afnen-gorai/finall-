@@ -17,6 +17,7 @@ const { createAssistantHandlers } = require('./assistant');
 const { createTtsService, createSpeechHandler } = require('./tts');
 const { createSttService, createTranscribeHandler, MAX_AUDIO_BYTES } = require('./stt');
 const { createVoiceService, createVoiceTranscribeHandler } = require('./voiceTranscribe');
+const { loadExplainedFeed } = require('./notificationFeed');
 const { createAuditLogger, createAuditListHandler } = require('./audit');
 const { createAdminHandlers } = require('./admin');
 const { createDisputeHandlers, disputeCountsByOrder, DISPUTE_REASONS } = require('./disputes');
@@ -784,7 +785,16 @@ app.get('/api/notifications', requireAuth, asyncRoute(async (req, res) => {
     'SELECT COUNT(*) AS unread_count FROM notifications WHERE user_id = ? AND read_at IS NULL',
     [req.userId],
   );
+  // Notifications expliquées (date, titre, montant, raison), recalculées depuis les événements en base.
+  // L'état « lu » de ce fil est gardé dans le navigateur. Une erreur ici ne bloque pas la cloche.
+  let explained = [];
+  try {
+    explained = (await loadExplainedFeed(db, { userId: req.userId, role: req.userRole })).reverse().slice(0, 100);
+  } catch (error) {
+    console.warn(`[notifications] fil expliqué indisponible : ${error.code || error.message}`);
+  }
   return res.json({
+    explained,
     notifications: rows.map((row) => ({
       id: Number(row.id),
       title: row.title,

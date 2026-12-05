@@ -35,6 +35,8 @@ const disputeSummary = (metrics) => (metrics.disputesTracked
   ? `${metrics.disputeCount}${metrics.openDisputeCount ? ` (${metrics.openDisputeCount} ouvert${metrics.openDisputeCount > 1 ? 's' : ''})` : ''}`
   : 'Non suivis');
 
+const notificationReadKey = (userId) => `arboun-notifications-read:${userId || 'anonyme'}`;
+
 const formatPassportDate = (value) => {
   if (!value) return 'Non renseignée';
   const date = String(value).slice(0, 10);
@@ -192,7 +194,9 @@ function AuthenticatedApp() {
   const [proofVisionConsent, setProofVisionConsent] = useState(false);
   const [notice, setNotice] = useState('');
   const [notifications, setNotifications] = useState([]);
-  const [notificationUnreadCount, setNotificationUnreadCount] = useState(0);
+  // Notifications expliquées (GET /api/notifications → explained) ; l'état « lu » est gardé dans le navigateur.
+  const [readNotificationIds, setReadNotificationIds] = useState(() => new Set());
+  const notificationUnreadCount = notifications.filter((item) => !readNotificationIds.has(item.id)).length;
   const [notificationError, setNotificationError] = useState('');
   const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [formError, setFormError] = useState('');
@@ -202,6 +206,15 @@ function AuthenticatedApp() {
   const fileInput = useRef(null);
   const orderDocumentInput = useRef(null);
   const notificationMenuRef = useRef(null);
+
+  useEffect(() => {
+    if (!user?.id) return;
+    try {
+      setReadNotificationIds(new Set(JSON.parse(localStorage.getItem(notificationReadKey(user.id)) || '[]')));
+    } catch (_error) {
+      setReadNotificationIds(new Set());
+    }
+  }, [user?.id]);
   const selectedOrder = orders.find((order) => order.id === selectedOrderId) ?? orders[0] ?? null;
   const currentStep = selectedOrder ? Math.min(selectedOrder.stage, steps.length - 1) : 0;
   const progress = !selectedOrder
@@ -294,7 +307,6 @@ function AuthenticatedApp() {
   useEffect(() => {
     if (!token) {
       setNotifications([]);
-      setNotificationUnreadCount(0);
       setNotificationError('');
       setNotificationsOpen(false);
       return undefined;
@@ -308,8 +320,7 @@ function AuthenticatedApp() {
       try {
         const result = await apiRequest('/api/notifications', { token });
         if (!cancelled) {
-          setNotifications(result.notifications);
-          setNotificationUnreadCount(result.unreadCount);
+          setNotifications(result.explained ?? []);
           setNotificationError('');
         }
       } catch (error) {
@@ -418,22 +429,18 @@ function AuthenticatedApp() {
     window.setTimeout(() => setNotice(''), 3500);
   }
 
-  async function openNotification(notification) {
-    if (!notification.readAt) {
+  function rememberReadNotifications(ids) {
+    setReadNotificationIds((current) => {
+      const next = new Set([...current, ...ids]);
       try {
-        await apiRequest(`/api/notifications/${notification.id}/read`, {
-          token,
-          method: 'POST',
-        });
-        setNotifications((current) => current.map((item) => (
-          item.id === notification.id ? { ...item, readAt: new Date().toISOString() } : item
-        )));
-        setNotificationUnreadCount((count) => Math.max(0, count - 1));
-      } catch (error) {
-        showNotice(error.message);
-        return;
-      }
-    }
+        localStorage.setItem(notificationReadKey(user?.id), JSON.stringify([...next].slice(-500)));
+      } catch (_error) { /* état « lu » non mémorisé : sans conséquence */ }
+      return next;
+    });
+  }
+
+  function openNotification(notification) {
+    rememberReadNotifications([notification.id]);
     if (notification.orderReference) {
       const order = orders.find((item) => item.id === notification.orderReference);
       if (order) setSelectedOrderId(order.id);
@@ -442,18 +449,10 @@ function AuthenticatedApp() {
     setNotificationsOpen(false);
   }
 
-  async function markAllNotificationsRead() {
-    try {
-      await apiRequest('/api/notifications/read-all', { token, method: 'POST' });
-      setNotifications((current) => current.map((item) => (
-        item.readAt ? item : { ...item, readAt: new Date().toISOString() }
-      )));
-      setNotificationUnreadCount(0);
-      setNotificationError('');
-    } catch (error) {
-      setNotificationError(error.message);
-    }
+  function markAllNotificationsRead() {
+    rememberReadNotifications(notifications.map((item) => item.id));
   }
+
 
   function openRequest() {
     setFormError('');
@@ -963,8 +962,7 @@ function AuthenticatedApp() {
                   if (opening) {
                     apiRequest('/api/notifications', { token })
                       .then((result) => {
-                        setNotifications(result.notifications);
-                        setNotificationUnreadCount(result.unreadCount);
+                        setNotifications(result.explained ?? []);
                         setNotificationError('');
                       })
                       .catch((error) => setNotificationError(error.message));
@@ -998,13 +996,16 @@ function AuthenticatedApp() {
                       <button
                         key={notification.id}
                         type="button"
-                        className={`notification-item${notification.readAt ? '' : ' unread'}`}
+                        className={`notification-item${readNotificationIds.has(notification.id) ? '' : ' unread'}`}
                         onClick={() => openNotification(notification)}
                       >
                         <span className="notification-item-dot" aria-hidden="true" />
                         <span className="notification-item-content">
-                          <strong>{notification.title}</strong>
-                          <span>{notification.message}</span>
+                          <strong>
+                            {notification.title}
+                            {notification.amount != null && <em className="notification-amount">{money(notification.amount)}</em>}
+                          </strong>
+                          <span>{notification.reason}</span>
                           <time dateTime={notification.createdAt}>
                             {new Date(notification.createdAt).toLocaleString('fr-FR')}
                           </time>
