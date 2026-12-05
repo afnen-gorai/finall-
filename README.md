@@ -15,6 +15,59 @@ cd ../frontend && npm install && npm run dev
 ```
 Front : http://localhost:5173 · API : http://localhost:5000/api/health
 
+## Préparer une démo locale
+Pour les bases existantes, appliquer les migrations **une seule fois et dans l’ordre** depuis `backend/`, une commande par fichier : `npm run migrate -- 001`, puis `002`, `003`, `004`, `005`, `006`, `007`, `008` et `009`. Chaque invocation applique uniquement le fichier SQL dont le nom commence par le numéro fourni. Les volumes neufs reçoivent le schéma complet via `backend/schema.sql`.
+
+Dans `.env`, renseigner `SEED_DEMO=true` ainsi que deux mots de passe **différents** de 12 caractères minimum : `DEMO_ENTREPRENEUR_PASSWORD` et `DEMO_FINANCE_PASSWORD`. Puis lancer depuis `backend/` :
+
+```bash
+npm run seed:demo
+```
+
+Le seed crée ou met à jour `baya.demo@arboun.test` (entrepreneuse) et `finance.demo@arboun.test` (financeur) à partir des mots de passe configurés, puis prépare la commande `ARB-BAYA-001` : 100 sacs brodés pour 4 500 DT, achetés par Maison Yasmine Déco à Tunis et fournis par un fournisseur d’alfa. Il supprime les autres commandes et photos du compte de démonstration Baya ainsi que les commandes et preuves des comptes de test `integration-*` ; le passeport initial est à 0/5 et la commande livrée et réglée le fait passer à 1/5. L’offre affiche un coût de financement de 225 DT et un net de 1 275 DT pour Baya. Les mots de passe doivent être distincts. Le script est interdit en production et affiche les adresses des comptes traités, jamais leurs mots de passe.
+
+Pour rejouer ce parcours, toujours depuis `backend/`, deux raccourcis sont disponibles ; ils refusent de s’exécuter sans `SEED_DEMO=true` et sont interdits en production :
+
+```bash
+npm run demo:reset
+npm run demo:avance
+```
+
+`demo:reset` remet `ARB-BAYA-001` au début, supprime ses preuves, fichiers photo, décisions de revue et paiements simulés, nettoie les commandes et preuves des comptes de test `integration-*`, et conserve le lien public. Le passeport revient ainsi à 0/5. `demo:avance` exige que Baya ait accepté l’offre, que l’arboun soit bloqué, que le financeur ait approuvé le dossier et que le lot 1 soit déjà approuvé ; il approuve les lots 2–4 avec la décision « avance de démonstration », enregistre les versements simulés par lot et laisse la boutique confirmer la réception. Ces lots sont distingués des lots approuvés par le financeur après examen photo.
+
+Parcours boutique : Baya accepte l’offre dans le détail de sa commande ; la boutique ouvre le lien public sans compte et bloque l’arboun ; le financeur approuve le dossier dans « Dossiers et preuves ». Aucun versement fournisseur ou à Baya ne part avant ces trois conditions. Elles déclenchent 750 DT de matières pour le lot 1. Chaque lot approuvé verse 150 DT à Baya et finance 750 DT de matières pour le lot suivant, sauf après le lot 4. Le total des matières reste 3 000 DT. L’exposition cumulée affichée au financeur évolue à 750, 1 650, 2 550, 3 450 puis 3 600 DT. Après approbation des quatre lots, la boutique confirme la réception sur le même lien et le solde simulé est versé. Aucun paiement réel n’est effectué.
+
+Parcours de démonstration : connectez-vous comme entrepreneuse pour consulter le passeport initial à 0/5 et accepter l’offre, puis connectez-vous comme financeur pour approuver le dossier. Dans « Revue des preuves », téléchargez les photos et examinez les repères avant d’approuver ou refuser les lots. Pour tester le dépôt utilisateur, vous pouvez téléverser une image JPG/PNG/WEBP (5 Mo maximum) sur un lot actif.
+
+## Tests API avec MySQL
+Les tests d’intégration créent des comptes à adresses aléatoires `@arboun.test`, puis les suppriment avec leurs commandes et fichiers de preuve à la fin. Ils ne modifient pas les commandes existantes. Utiliser un schéma local mis à jour avec `backend/schema.sql` ou les neuf migrations, démarrer MySQL, puis lancer depuis `backend/` :
+
+```bash
+npm run test:integration
+```
+
+Le runner refuse les serveurs non locaux et `NODE_ENV=production`. Si la connexion MySQL locale utilise `caching_sha2_password` sans TLS et signale `PUBLIC_KEY_RETRIEVAL_NOT_ALLOWED`, `DB_ALLOW_PUBLIC_KEY_RETRIEVAL=true` peut être activé **uniquement** pour `localhost`, `127.0.0.1` ou `::1` ; ne pas activer ce paramètre sur un serveur distant. La suite standard `npm test` exclut ces tests réseau et exécute seulement les tests autonomes.
+
+## Prototype Arboun
+Le frontend permet de créer un compte ou de se connecter, puis de créer et consulter les demandes enregistrées dans MySQL. Le jeton de session est conservé dans `sessionStorage`. Les preuves photo sont téléversées et conservées dans `backend/uploads/proofs/`, hors du répertoire servi statiquement ; le téléchargement exige le jeton du propriétaire de la commande. Formats acceptés : JPG, PNG et WEBP, jusqu’à 5 Mo.
+
+Un espace financeur permet de consulter les preuves en attente, de télécharger les fichiers, puis d’approuver ou refuser une étape avec un commentaire. L’approbation avance l’étape dans une transaction MySQL ; le refus exige un motif et permet à l’entrepreneur de soumettre une nouvelle photo. Les décisions sont rattachées au compte financeur.
+
+Chaque nouvelle commande précise le type d’article et la quantité attendue. Pour Baya, l’analyse compare la photo à la quantité du lot (25), pas au total de la commande (100). Au dépôt d’une photo, l’entrepreneur peut choisir une revue manuelle sans transmission externe ou consentir explicitement à son analyse par Gemini Flash. L’API enregistre le consentement avant l’appel ; en cas de réponse 429/503 ou de délai dépassé, elle réessaie une fois après 3 secondes. Les analyses réussies sont mises en cache par empreinte SHA-256, y compris au-delà de `demo:reset`. Une panne laisse la preuve disponible pour examen manuel, avec un motif lisible et un bouton de nouvelle tentative pour le financeur si l’entrepreneur avait consenti. Le financeur voit le résultat et une suggestion indicative (écart nul si moins de 10 articles attendus, sinon tolérance de 10 % arrondie vers le bas, correspondance déclarée et confiance d’au moins 0,7), mais décide seul. Le niveau gratuit Gemini peut utiliser les contenus transmis pour améliorer les produits Google : cet avertissement est affiché avant le consentement. Créez une clé dans [Google AI Studio](https://aistudio.google.com/apikey) et placez-la dans `VISION_API_KEY` du `.env` racine ; la clé n’est utilisée que par l’API. `VISION_MODEL` vaut par défaut `gemini-3.6-flash`. Sans clé, l’analyse reste indisponible et le dépôt fonctionne.
+
+La lecture photographique d’un bon de commande est distincte : après consentement explicite, l’image est envoyée à Gemini pour extraire les champs du document. Les valeurs sont modifiables avant l’enregistrement ; la quantité, le prix unitaire, le montant et les dates sont contrôlés, et la saisie manuelle reste disponible si la lecture échoue. Chaque photo de preuve est aussi identifiée par son empreinte SHA-256 ; une empreinte déjà rencontrée signale seulement un doublon possible au financeur, sans bloquer ni influencer sa décision.
+
+Les dossiers affichent aussi deux scores explicables : un modèle de régression logistique pour l’acheteur et un pour la livraison. Ils sont entraînés sur des données synthétiques reproductibles (graine 42), avec leurs métriques et coefficients exportés dans `backend/models/`. Depuis `backend/`, `npm run scores:train` régénère ces fichiers. Pour l’acheteur, « retard_moyen_jours : nombre moyen de jours de retard après l’échéance convenue ». Pour `ARB-BAYA-001`, le profil acheteur utilisé par le modèle est de 6 ans d’ancienneté, 14 commandes honorées, un retard moyen de 0 jour et aucun retard ; Baya, sans historique de livraison, reçoit le plancher 65. L’endpoint `GET /api/orders/:reference/analysis` fournit scores, explications, conseil et barème indicatif. Une artisane sans historique n’est pas notée par le modèle de livraison. L’interface indique : « Modèle entraîné sur données synthétiques, prototype ». Ces résultats sont des repères prototypes, pas une décision automatique ; le financeur reste responsable de sa décision. L’analyse ne modifie pas le parcours de paiement ni les montants simulés. Les paiements de la commande Baya sont consignés comme événements simulés et n’initient aucun transfert d’argent réel. Les fichiers stockés localement conviennent au prototype ; un déploiement réel devra utiliser un stockage privé durable.
+
+## API des commandes
+Le backend fournit `POST /api/register`, `POST /api/login`, `GET /api/me`, `GET /api/orders`, `GET /api/orders/:reference/analysis` et `POST /api/orders`. Les routes de commandes et de preuves nécessitent un jeton Bearer. Une photo de bon de commande avec consentement explicite s’envoie au champ `document` de `POST /api/order-documents/analyze`. Une preuve s’envoie au champ `proof` de `POST /api/orders/:reference/proofs`, puis se télécharge via `GET /api/orders/:reference/proofs/:proofId/file`. Les routes vérifient la propriété de la commande ; le rôle financeur peut télécharger les preuves pour les examiner.
+
+Pour le parcours Baya, `POST /api/orders/:reference/shop-link` génère un lien public à partager, et `POST /api/orders/:reference/accept-offer` enregistre l’acceptation de Baya. Les routes sans compte `GET /api/public/shop/:token`, `POST /api/public/shop/:token/confirm-arboun` et `POST /api/public/shop/:token/confirm-receipt` présentent et confirment les étapes de la boutique. Le financeur consulte et approuve les dossiers via `GET /api/review/baya-orders` et `POST /api/review/baya-orders/:reference/approve`. Le jeton est aléatoire et stocké sous forme hachée ; ses confirmations sont idempotentes. Les preuves de production sont liées à un lot, et chaque approbation finance uniquement le lot correspondant dans le registre simulé.
+
+Les routes `GET /api/review/proofs` et `POST /api/review/proofs/:proofId/decision` sont réservées au rôle `finance`. L’inscription publique crée toujours un compte `entrepreneur`. Pour accorder le rôle à un compte désigné par l’équipe, exécuter manuellement `UPDATE users SET role = 'finance' WHERE email = 'adresse-de-lequipe@example.com';` dans MySQL ; ne jamais ajouter un champ de rôle au formulaire d’inscription.
+
+Les tables `orders`, `order_proofs`, `order_production_lots`, `simulated_payments` et `buyer_score_profiles` sont créées par `backend/schema.sql` lors de la première initialisation du volume MySQL. Pour une base existante, appliquer les migrations manquantes une seule fois et dans l’ordre indiqué plus haut. Pour utiliser l’application, MySQL et l’API doivent être démarrés avant Vite ; le proxy `/api` est défini dans `frontend/vite.config.js`.
+
 ## Règles Git : Pull → Branch → Commit → Push → PR
 ```bash
 git pull origin main

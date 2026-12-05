@@ -1,33 +1,1519 @@
 require('dotenv').config({ path: '../.env' });
+const fs = require('fs/promises');
+const path = require('path');
 const express = require('express');
 const cors = require('cors');
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
+const crypto = require('crypto');
+const multer = require('multer');
 const db = require('./db');
+const { buildReviewAssistance } = require('../../ai/review-assistant');
+const { analyzeDossier } = require('./scores');
+const {
+  buildVisionSuggestion,
+  createOrderDocumentAnalyzer,
+  createVisionAnalyzer,
+  redactVisionDiagnostic,
+  visionUnavailableReason,
+} = require('./vision');
+
+if (!process.env.JWT_SECRET) throw new Error('JWT_SECRET doit être défini dans le fichier .env.');
 
 const app = express();
+app.locals.analyzeProductionPhoto = createVisionAnalyzer();
+app.locals.analyzeOrderDocument = createOrderDocumentAnalyzer();
 app.use(cors());
-app.use(express.json());
+app.use(express.json({ limit: '100kb' }));
+const proofStoragePath = path.join(__dirname, '..', 'uploads', 'proofs');
+const uploadProof = multer({
+  storage: multer.memoryStorage(),
+  limits: { fileSize: 5 * 1024 * 1024, files: 1 },
+  fileFilter: (_req, file, callback) => {
+    const allowedTypes = new Set(['image/jpeg', 'image/png', 'image/webp']);
+    if (!allowedTypes.has(file.mimetype)) return callback(new Error('Format non accepté. Utilisez une image JPG, PNG ou WEBP.'));
+    return callback(null, true);
+  },
+});
+
+const asyncRoute = (handler) => (req, res, next) => {
+  Promise.resolve(handler(req, res, next)).catch(next);
+};
+
+async function loadDossierAnalysis(order) {
+  const [profiles] = await db.query(
+    `SELECT shop_age_years, honored_orders, average_payment_delay_days, late_orders
+     FROM buyer_score_profiles WHERE buyer_name = ?`,
+    [order.buyer_name],
+  );
+  const profile = profiles[0];
+  const buyerFeatures = profile && Number(profile.honored_orders) > 0
+    ? {
+      anciennete_boutique: Number(profile.shop_age_years),
+      nb_commandes_honorees: Number(profile.honored_orders),
+      retard_moyen_jours: Number(profile.average_payment_delay_days),
+      nb_retards: Number(profile.late_orders),
+    }
+    : null;
+
+  const [historyRows] = await db.query(
+    `SELECT COUNT(*) AS completed_count,
+       COALESCE(SUM(CASE
+         WHEN COALESCE(delivered_at, DATE(receipt_confirmed_at)) IS NOT NULL
+           AND COALESCE(delivered_at, DATE(receipt_confirmed_at)) <= delivery_date THEN 1
+         ELSE 0
+       END), 0) AS on_time_count,
+       TIMESTAMPDIFF(MONTH, MIN(created_at), CURRENT_DATE) AS active_months,
+       AVG(amount) AS average_amount
+     FROM orders
+     WHERE user_id = ? AND id <> ? AND status = 'completed'`,
+    [order.user_id, order.id],
+  );
+  const history = historyRows[0];
+  const completedCount = Number(history.completed_count);
+  const deliveryFeatures = completedCount > 0
+    ? {
+      hasHistory: true,
+      features: {
+        mois_activite: Math.max(0, Number(history.active_months || 0)),
+        nb_commandes_livrees: completedCount,
+        nb_livraisons_a_temps: Number(history.on_time_count),
+        incident_declare: 0,
+        montant_commande_vs_historique: Number(history.average_amount) > 0
+          ? Number(order.amount) / Number(history.average_amount)
+          : 1,
+      },
+    }
+    : null;
+
+  return analyzeDossier(order, buyerFeatures, deliveryFeatures);
+}
+
+const parseOrder = (body) => {
+  const title = typeof body.title === 'string' ? body.title.trim() : '';
+  const itemType = typeof body.itemType === 'string' ? body.itemType.trim() : '';
+  const expectedQuantity = Number(body.expectedQuantity);
+  const supplier = typeof body.supplier === 'string' ? body.supplier.trim() : '';
+  const amount = Number(body.amount);
+  const deposit = Number(body.deposit);
+  const buyerName = typeof body.buyerName === 'string' ? body.buyerName.trim() : '';
+  const buyerTaxId = typeof body.buyerTaxId === 'string' ? body.buyerTaxId.trim() : '';
+  const unitPrice = body.unitPrice === undefined || body.unitPrice === null || body.unitPrice === ''
+    ? null
+    : Number(body.unitPrice);
+  const orderDate = typeof body.orderDate === 'string' && body.orderDate ? body.orderDate : null;
+  const paymentTermDays = body.paymentTermDays === undefined || body.paymentTermDays === null || body.paymentTermDays === ''
+    ? null
+    : Number(body.paymentTermDays);
+  const deliveryDate = typeof body.deliveryDate === 'string' ? body.deliveryDate : '';
+  const parsedDate = /^\d{4}-\d{2}-\d{2}$/.test(deliveryDate)
+    ? new Date(`${deliveryDate}T00:00:00.000Z`)
+    : null;
+  const parsedOrderDate = orderDate && /^\d{4}-\d{2}-\d{2}$/.test(orderDate)
+    ? new Date(`${orderDate}T00:00:00.000Z`)
+    : null;
+
+  if (!title || title.length > 160) return 'Le titre est obligatoire (160 caractères maximum).';
+  if (!itemType || itemType.length > 160) return 'Le type d’article est obligatoire (160 caractères maximum).';
+  if (!Number.isSafeInteger(expectedQuantity) || expectedQuantity < 1 || expectedQuantity > 1000000) {
+    return 'La quantité attendue doit être un entier entre 1 et 1 000 000.';
+  }
+  if (!supplier || supplier.length > 160) return 'Le fournisseur est obligatoire (160 caractères maximum).';
+  if (buyerName.length > 160) return 'Le nom de l’acheteur ne peut pas dépasser 160 caractères.';
+  if (buyerTaxId.length > 64) return 'Le matricule fiscal ne peut pas dépasser 64 caractères.';
+  if (!Number.isSafeInteger(amount) || amount < 100) return 'Le montant doit être un nombre entier d’au moins 100 DT.';
+  if (!Number.isSafeInteger(deposit) || deposit < 0 || deposit >= amount) return 'L’arboun doit être positif ou nul et inférieur au montant.';
+  if (unitPrice !== null) {
+    if (!Number.isFinite(unitPrice) || unitPrice <= 0 || Math.round(unitPrice * 1000) / 1000 !== unitPrice) {
+      return 'Le prix unitaire doit être un nombre positif avec au plus trois décimales.';
+    }
+    if (Math.abs(unitPrice * expectedQuantity - amount) > 0.000001) {
+      return 'Le montant doit être égal à la quantité multipliée par le prix unitaire.';
+    }
+  }
+  if (orderDate && (
+    !parsedOrderDate
+    || Number.isNaN(parsedOrderDate.getTime())
+    || parsedOrderDate.toISOString().slice(0, 10) !== orderDate
+  )) {
+    return 'La date de commande est invalide.';
+  }
+  if (!parsedDate || Number.isNaN(parsedDate.getTime()) || parsedDate.toISOString().slice(0, 10) !== deliveryDate) {
+    return 'La date de livraison est invalide.';
+  }
+  if (orderDate && deliveryDate <= orderDate) {
+    return 'La date de livraison doit être postérieure à la date de commande.';
+  }
+  if (
+    paymentTermDays !== null
+    && (!Number.isSafeInteger(paymentTermDays) || paymentTermDays < 0 || paymentTermDays > 36500)
+  ) {
+    return 'Le délai de paiement doit être un entier entre 0 et 36 500 jours.';
+  }
+
+  return {
+    title,
+    itemType,
+    expectedQuantity,
+    supplier,
+    amount,
+    deposit,
+    buyerName,
+    buyerTaxId,
+    unitPrice,
+    orderDate,
+    paymentTermDays,
+    deliveryDate,
+  };
+};
+
+const serializeOrder = (row) => {
+  const date = row.delivery_date;
+  const deliveryDate = typeof date === 'string'
+    ? date.slice(0, 10)
+    : `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
+  return {
+    id: row.reference,
+    title: row.title,
+    itemType: row.item_type,
+    expectedQuantity: row.expected_quantity === null ? null : Number(row.expected_quantity),
+    supplier: row.supplier,
+    amount: Number(row.amount),
+    deposit: Number(row.deposit),
+    buyerName: row.buyer_name || null,
+    buyerTaxId: row.buyer_tax_id || null,
+    unitPrice: row.unit_price === null || row.unit_price === undefined ? null : Number(row.unit_price),
+    orderDate: row.order_date
+      ? typeof row.order_date === 'string'
+        ? row.order_date.slice(0, 10)
+        : `${row.order_date.getFullYear()}-${String(row.order_date.getMonth() + 1).padStart(2, '0')}-${String(row.order_date.getDate()).padStart(2, '0')}`
+      : null,
+    paymentTermDays: row.payment_term_days === null || row.payment_term_days === undefined
+      ? null
+      : Number(row.payment_term_days),
+    deliveredAt: row.delivered_at
+      ? typeof row.delivered_at === 'string'
+        ? row.delivered_at.slice(0, 10)
+        : `${row.delivered_at.getFullYear()}-${String(row.delivered_at.getMonth() + 1).padStart(2, '0')}-${String(row.delivered_at.getDate()).padStart(2, '0')}`
+      : null,
+    deliveredOnTime: Boolean(row.delivered_at && (
+      typeof row.delivered_at === 'string' ? row.delivered_at.slice(0, 10) : row.delivered_at.toISOString().slice(0, 10)
+    ) <= deliveryDate),
+    deliveryDate,
+    stage: Number(row.stage),
+    status: row.status,
+    fundingModel: row.funding_model || 'standard',
+    buyerArbounConfirmed: Boolean(row.buyer_arboun_confirmed_at),
+    offerAccepted: Boolean(row.offer_accepted_at),
+    financeApproved: Boolean(row.finance_approved_at),
+    materialsReleased: Boolean(row.materials_released_at),
+    receiptConfirmed: Boolean(row.receipt_confirmed_at),
+    financingCost: Number(row.financing_cost || 0),
+    sellerNetAmount: Number(row.seller_net_amount || 0),
+    fundedExposure: Number(row.funded_exposure || 0),
+    materialsReleasedAmount: Number(row.materials_released_amount || 0),
+    approvedLotCount: Number(row.approved_lot_count || 0),
+    totalLotCount: Number(row.total_lot_count || 0),
+    currentLotNumber: row.current_lot_number === null || row.current_lot_number === undefined
+      ? null
+      : Number(row.current_lot_number),
+    productionLots: (row.production_lots || []).map((lot) => ({
+      lotNumber: Number(lot.lot_number),
+      quantity: Number(lot.quantity),
+      payoutAmount: Number(lot.payout_amount),
+      status: lot.status,
+      decisionType: lot.decision_type,
+      materialsReleased: Boolean(lot.materials_released),
+    })),
+    proof: row.proof_id ? {
+      id: Number(row.proof_id),
+      name: row.proof_filename,
+      status: row.proof_status,
+      stage: Number(row.proof_stage),
+      productionLotNumber: row.proof_lot_number === null || row.proof_lot_number === undefined
+        ? null
+        : Number(row.proof_lot_number),
+      note: row.proof_note,
+    } : null,
+    createdAt: row.created_at,
+  };
+};
+
+const hashShopToken = (token) => crypto.createHash('sha256').update(token).digest('hex');
+const isValidShopToken = (token) => typeof token === 'string' && /^[A-Za-z0-9_-]{43}$/.test(token);
+
+async function loadPublicShop(token) {
+  const [orders] = await db.query(
+    `SELECT id, reference, buyer_name, title, item_type, expected_quantity, amount, deposit, delivery_date,
+      payment_term_days, stage, status, buyer_arboun_confirmed_at, materials_released_at, receipt_confirmed_at
+     FROM orders
+     WHERE shop_link_token_hash = ? AND funding_model = 'baya_demo'`,
+    [hashShopToken(token)],
+  );
+  if (!orders[0]) return null;
+  const [lots] = await db.query(
+    `SELECT lot_number, quantity, status, decision_type
+     FROM order_production_lots WHERE order_id = ? ORDER BY lot_number`,
+    [orders[0].id],
+  );
+  const order = orders[0];
+  const approvedLotCount = lots.filter((lot) => lot.status === 'approved').length;
+  const date = order.delivery_date;
+  return {
+    reference: order.reference,
+    buyerName: order.buyer_name,
+    title: order.title,
+    itemType: order.item_type,
+    expectedQuantity: Number(order.expected_quantity),
+    amount: Number(order.amount),
+    deposit: Number(order.deposit),
+    remainingAmount: Number(order.amount) - 450,
+    paymentTermDays: order.payment_term_days === null ? 45 : Number(order.payment_term_days),
+    deliveryDate: typeof date === 'string'
+      ? date.slice(0, 10)
+      : `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`,
+    stage: Number(order.stage),
+    status: order.status,
+    buyerArbounConfirmed: Boolean(order.buyer_arboun_confirmed_at),
+    materialsReleased: Boolean(order.materials_released_at),
+    receiptConfirmed: Boolean(order.receipt_confirmed_at),
+    approvedLotCount,
+    productionLots: lots.map((lot) => ({
+      lotNumber: Number(lot.lot_number),
+      quantity: Number(lot.quantity),
+      status: lot.status,
+      decisionType: lot.decision_type,
+    })),
+  };
+}
+
+async function lockPublicShopOrder(connection, token) {
+  const [rows] = await connection.query(
+    `SELECT id, reference, buyer_name, amount, deposit, stage, status, buyer_arboun_confirmed_at,
+      offer_accepted_at, finance_approved_at, materials_released_at, receipt_confirmed_at
+     FROM orders WHERE shop_link_token_hash = ? AND funding_model = 'baya_demo' FOR UPDATE`,
+    [hashShopToken(token)],
+  );
+  return rows[0] || null;
+}
+
+async function recordSimulatedPayment(connection, orderId, eventKey, eventType, amount, counterparty, lotId = null) {
+  await connection.query(
+    `INSERT INTO simulated_payments
+      (order_id, production_lot_id, event_key, event_type, amount, counterparty)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON DUPLICATE KEY UPDATE event_key = VALUES(event_key)`,
+    [orderId, lotId, eventKey, eventType, amount, counterparty],
+  );
+}
+
+async function releaseInitialBayaMaterials(connection, orderId) {
+  const [orders] = await connection.query(
+    `SELECT id, status, stage, buyer_arboun_confirmed_at, offer_accepted_at, finance_approved_at,
+      materials_released_at, receipt_confirmed_at
+     FROM orders WHERE id = ? FOR UPDATE`,
+    [orderId],
+  );
+  const order = orders[0];
+  if (
+    !order
+    || order.status === 'completed'
+    || order.receipt_confirmed_at
+    || !order.buyer_arboun_confirmed_at
+    || !order.offer_accepted_at
+    || !order.finance_approved_at
+  ) {
+    return false;
+  }
+
+  const [lots] = await connection.query(
+    `SELECT id, lot_number FROM order_production_lots
+     WHERE order_id = ? AND lot_number = 1 FOR UPDATE`,
+    [order.id],
+  );
+  if (!lots[0]) throw new Error('Le lot 1 est absent de la commande Baya.');
+
+  if (!order.materials_released_at) {
+    await connection.query(
+      `UPDATE orders SET materials_released_at = CURRENT_TIMESTAMP, stage = 1, status = 'in_progress'
+       WHERE id = ?`,
+      [order.id],
+    );
+  }
+  await recordSimulatedPayment(
+    connection,
+    order.id,
+    'materials-lot-1',
+    'materials_supplier',
+    750,
+    'Fournisseur d’alfa',
+    lots[0].id,
+  );
+  return true;
+}
+
+const identifyImage = (buffer) => {
+  if (buffer.length >= 3 && buffer[0] === 0xff && buffer[1] === 0xd8 && buffer[2] === 0xff) return 'image/jpeg';
+  if (buffer.length >= 8 && buffer.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]))) return 'image/png';
+  if (buffer.length >= 12 && buffer.toString('ascii', 0, 4) === 'RIFF' && buffer.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
+  return null;
+};
+
+const safeOriginalFilename = (filename) =>
+  filename.split(/[\\/]/).pop().replace(/[\u0000-\u001f\u007f]/g, '').slice(0, 255) || 'preuve';
+
+const toCachedAnalysis = (row) => ({
+  articleCount: Number(row.vision_article_count),
+  articleType: row.vision_article_type,
+  matchesOrder: Boolean(row.vision_matches_order),
+  confidence: Number(row.vision_confidence),
+  notes: row.vision_notes,
+});
+
+async function saveVisionAnalysisCache(fileSha256, analysis) {
+  await db.query(
+    `INSERT INTO vision_analysis_cache
+      (file_sha256, vision_article_count, vision_article_type, vision_matches_order, vision_confidence, vision_notes)
+     VALUES (?, ?, ?, ?, ?, ?)
+     ON DUPLICATE KEY UPDATE file_sha256 = VALUES(file_sha256)`,
+    [
+      fileSha256,
+      analysis.articleCount,
+      analysis.articleType,
+      analysis.matchesOrder,
+      analysis.confidence,
+      analysis.notes,
+    ],
+  );
+  const [rows] = await db.query(
+    `SELECT vision_article_count, vision_article_type, vision_matches_order, vision_confidence, vision_notes
+     FROM vision_analysis_cache WHERE file_sha256 = ?`,
+    [fileSha256],
+  );
+  if (!rows[0]) throw new Error('Le résultat Gemini n’a pas pu être enregistré dans le cache.');
+  return toCachedAnalysis(rows[0]);
+}
+
+async function loadVisionAnalysisCache(fileSha256) {
+  const [cachedRows] = await db.query(
+    `SELECT vision_article_count, vision_article_type, vision_matches_order, vision_confidence, vision_notes
+     FROM vision_analysis_cache WHERE file_sha256 = ?`,
+    [fileSha256],
+  );
+  if (cachedRows[0]) return toCachedAnalysis(cachedRows[0]);
+
+  const [previousProofs] = await db.query(
+    `SELECT vision_article_count, vision_article_type, vision_matches_order, vision_confidence, vision_notes
+     FROM order_proofs
+     WHERE file_sha256 = ? AND vision_status = 'completed'
+     ORDER BY vision_analyzed_at DESC LIMIT 1`,
+    [fileSha256],
+  );
+  if (!previousProofs[0]) return null;
+
+  return saveVisionAnalysisCache(fileSha256, toCachedAnalysis(previousProofs[0]));
+}
+
+async function saveProofVisionResult(proofId, analysis, expectedQuantity, cacheHit) {
+  const suggestion = buildVisionSuggestion(analysis, expectedQuantity);
+  const [result] = await db.query(
+    `UPDATE order_proofs
+     SET vision_status = 'completed', vision_article_count = ?, vision_article_type = ?,
+       vision_matches_order = ?, vision_confidence = ?, vision_notes = ?,
+       vision_suggestion = ?, vision_analyzed_at = CURRENT_TIMESTAMP,
+       vision_error_type = NULL, vision_cache_hit = ?
+     WHERE id = ? AND status = 'pending_review'`,
+    [
+      analysis.articleCount,
+      analysis.articleType,
+      analysis.matchesOrder,
+      analysis.confidence,
+      analysis.notes,
+      suggestion,
+      cacheHit,
+      proofId,
+    ],
+  );
+  if (result.affectedRows !== 1) throw new Error('La preuve n’est plus disponible pour enregistrer son analyse.');
+  return suggestion;
+}
+
+function logVisionAnalysisFailure(error, proofId) {
+  const errorType = error.errorType || (error.name === 'AbortError' ? 'timeout' : 'service_unavailable');
+  const errorTypeLabel = {
+    quota: 'quota',
+    key: 'clé',
+    timeout: 'délai dépassé',
+    model_not_found: 'modèle introuvable',
+    service_unavailable: 'service indisponible',
+    provider_error: 'erreur fournisseur',
+  }[errorType] || 'erreur fournisseur';
+  const httpStatus = error.httpStatus ?? 'N/A';
+  const providerMessage = redactVisionDiagnostic(error.providerMessage || error.message || 'Erreur fournisseur inconnue');
+  console.error(`[Gemini Vision] preuve=${proofId} HTTP=${httpStatus} type=${errorTypeLabel} message=${providerMessage}`);
+}
+
+async function markProofVisionUnavailable(proofId, errorType) {
+  await db.query(
+    `UPDATE order_proofs
+     SET vision_status = 'unavailable', vision_error_type = ?, vision_cache_hit = 0,
+       vision_article_count = NULL, vision_article_type = NULL, vision_matches_order = NULL,
+       vision_confidence = NULL, vision_notes = NULL, vision_suggestion = NULL,
+       vision_analyzed_at = NULL
+     WHERE id = ? AND status = 'pending_review'`,
+    [errorType, proofId],
+  );
+}
 
 app.get('/api/health', (_req, res) => res.json({ status: 'ok' }));
 
-app.post('/api/register', async (req, res) => {
-  const { email, password } = req.body;
-  if (!email || !password) return res.status(400).json({ error: 'email et password requis' });
-  const hash = await bcrypt.hash(password, 10);
+app.post('/api/register', asyncRoute(async (req, res) => {
+  const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  const password = typeof req.body.password === 'string' ? req.body.password : '';
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email) || email.length > 255) {
+    return res.status(400).json({ error: 'Adresse e-mail invalide.' });
+  }
+  if (password.length < 8 || password.length > 72) {
+    return res.status(400).json({ error: 'Le mot de passe doit contenir entre 8 et 72 caractères.' });
+  }
+
+  const passwordHash = await bcrypt.hash(password, 10);
   try {
-    await db.query('INSERT INTO users (email, password_hash) VALUES (?, ?)', [email, hash]);
-    res.status(201).json({ message: 'compte créé' });
-  } catch (e) { res.status(409).json({ error: 'email déjà utilisé' }); }
-});
+    const [result] = await db.query(
+      'INSERT INTO users (email, password_hash) VALUES (?, ?)',
+      [email, passwordHash],
+    );
+    const token = jwt.sign({ id: result.insertId }, process.env.JWT_SECRET, { expiresIn: '2h' });
+    return res.status(201).json({ token });
+  } catch (error) {
+    if (error.code === 'ER_DUP_ENTRY') return res.status(409).json({ error: 'Cette adresse e-mail est déjà utilisée.' });
+    throw error;
+  }
+}));
 
-app.post('/api/login', async (req, res) => {
-  const { email, password } = req.body;
-  const [rows] = await db.query('SELECT * FROM users WHERE email = ?', [email]);
-  if (!rows[0] || !(await bcrypt.compare(password, rows[0].password_hash)))
-    return res.status(401).json({ error: 'identifiants invalides' });
+app.post('/api/login', asyncRoute(async (req, res) => {
+  const email = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  const password = typeof req.body.password === 'string' ? req.body.password : '';
+  if (!email || !password) return res.status(400).json({ error: 'E-mail et mot de passe requis.' });
+
+  const [rows] = await db.query('SELECT id, email, password_hash, role FROM users WHERE email = ?', [email]);
+  if (!rows[0] || !(await bcrypt.compare(password, rows[0].password_hash))) {
+    return res.status(401).json({ error: 'Identifiants invalides.' });
+  }
   const token = jwt.sign({ id: rows[0].id }, process.env.JWT_SECRET, { expiresIn: '2h' });
-  res.json({ token });
+  return res.json({ token });
+}));
+
+const requireAuth = asyncRoute(async (req, res, next) => {
+  const authorization = req.get('authorization') || '';
+  const [scheme, token] = authorization.split(' ');
+  if (scheme !== 'Bearer' || !token) return res.status(401).json({ error: 'Authentification requise.' });
+
+  let payload;
+  try {
+    payload = jwt.verify(token, process.env.JWT_SECRET);
+  } catch (_error) {
+    return res.status(401).json({ error: 'Session invalide ou expirée.' });
+  }
+  if (!payload || !Number.isInteger(payload.id)) return res.status(401).json({ error: 'Session invalide.' });
+
+  const [users] = await db.query('SELECT id, email, role FROM users WHERE id = ?', [payload.id]);
+  if (!users[0]) return res.status(401).json({ error: 'Compte introuvable.' });
+  req.userId = users[0].id;
+  req.userEmail = users[0].email;
+  req.userRole = users[0].role;
+  return next();
 });
 
-app.listen(process.env.PORT || 5000, () => console.log('API sur le port', process.env.PORT || 5000));
+const requireRole = (role) => (req, res, next) => {
+  if (req.userRole !== role) {
+    const roleLabel = role === 'finance' ? 'financeur' : 'entrepreneur';
+    return res.status(403).json({ error: `Accès réservé au rôle ${roleLabel}.` });
+  }
+  return next();
+};
+
+app.get('/api/me', requireAuth, (req, res) => {
+  res.json({ user: { id: req.userId, email: req.userEmail, role: req.userRole } });
+});
+
+app.post('/api/order-documents/analyze', requireAuth, requireRole('entrepreneur'), uploadProof.single('document'), asyncRoute(async (req, res) => {
+  if (req.body.consent !== 'true') {
+    return res.status(400).json({ error: 'Le consentement à l’analyse du bon de commande est requis.' });
+  }
+  if (!req.file) return res.status(400).json({ error: 'Sélectionnez une photo du bon de commande.' });
+  const mimeType = identifyImage(req.file.buffer);
+  if (!mimeType || mimeType !== req.file.mimetype) {
+    return res.status(400).json({ error: 'Le contenu du fichier ne correspond pas à une image JPG, PNG ou WEBP valide.' });
+  }
+  try {
+    const document = await app.locals.analyzeOrderDocument({ imageBuffer: req.file.buffer, mimeType });
+    return res.json({ document });
+  } catch (error) {
+    console.warn('Lecture du bon de commande indisponible ; saisie manuelle requise:', error.message);
+    return res.status(503).json({
+      error: 'Lecture du bon indisponible. Vous pouvez saisir les champs manuellement.',
+    });
+  }
+}));
+
+app.get('/api/orders', requireAuth, asyncRoute(async (req, res) => {
+  const [rows] = await db.query(
+    `SELECT o.reference, o.title, o.item_type, o.expected_quantity, o.supplier, o.amount, o.deposit, o.delivery_date, o.stage, o.status, o.created_at,
+      o.funding_model, o.buyer_name, o.buyer_tax_id, o.unit_price, o.order_date, o.payment_term_days, o.delivered_at,
+      o.buyer_arboun_confirmed_at, o.offer_accepted_at, o.finance_approved_at, o.materials_released_at, o.receipt_confirmed_at,
+      o.financing_cost, o.seller_net_amount,
+      (SELECT COALESCE(SUM(payment.amount), 0) FROM simulated_payments payment
+       WHERE payment.order_id = o.id AND payment.event_type IN ('materials_supplier', 'production_lot')) AS funded_exposure,
+      (SELECT COALESCE(SUM(payment.amount), 0) FROM simulated_payments payment
+       WHERE payment.order_id = o.id AND payment.event_type = 'materials_supplier') AS materials_released_amount,
+      p.id AS proof_id, p.original_filename AS proof_filename, p.status AS proof_status,
+      p.stage AS proof_stage, p.review_note AS proof_note, proof_lot.lot_number AS proof_lot_number,
+      (SELECT COUNT(*) FROM order_production_lots l WHERE l.order_id = o.id AND l.status = 'approved') AS approved_lot_count,
+      (SELECT COUNT(*) FROM order_production_lots l WHERE l.order_id = o.id) AS total_lot_count,
+      (SELECT MIN(l.lot_number) FROM order_production_lots l
+       WHERE l.order_id = o.id AND l.status <> 'approved') AS current_lot_number
+     FROM orders o
+     LEFT JOIN order_proofs p ON p.id = (
+       SELECT MAX(latest.id) FROM order_proofs latest WHERE latest.order_id = o.id
+     )
+     LEFT JOIN order_production_lots proof_lot ON proof_lot.id = p.production_lot_id
+     WHERE o.user_id = ? ORDER BY o.created_at DESC`,
+    [req.userId],
+  );
+  const productionLotsByOrder = new Map();
+  if (rows.length) {
+    const references = rows.map((row) => row.reference);
+    const [lots] = await db.query(
+      `SELECT o.reference, l.lot_number, l.quantity, l.payout_amount, l.status, l.decision_type,
+        EXISTS(SELECT 1 FROM simulated_payments payment
+          WHERE payment.production_lot_id = l.id AND payment.event_type = 'materials_supplier') AS materials_released
+       FROM order_production_lots l JOIN orders o ON o.id = l.order_id
+       WHERE o.reference IN (?) ORDER BY o.reference, l.lot_number`,
+      [references],
+    );
+    for (const lot of lots) {
+      if (!productionLotsByOrder.has(lot.reference)) productionLotsByOrder.set(lot.reference, []);
+      productionLotsByOrder.get(lot.reference).push(lot);
+    }
+  }
+  return res.json({
+    orders: rows.map((row) => serializeOrder({
+      ...row,
+      production_lots: productionLotsByOrder.get(row.reference) || [],
+    })),
+  });
+}));
+
+app.get('/api/orders/:reference/analysis', requireAuth, asyncRoute(async (req, res) => {
+  const [rows] = await db.query(
+    `SELECT o.id, o.user_id, o.reference, o.amount, o.buyer_name, o.financing_cost, o.seller_net_amount
+     FROM orders o
+     WHERE o.reference = ? AND (o.user_id = ? OR ? = 'finance')`,
+    [req.params.reference, req.userId, req.userRole],
+  );
+  if (!rows[0]) return res.status(404).json({ error: 'Commande introuvable.' });
+  return res.json({ analysis: await loadDossierAnalysis(rows[0]) });
+}));
+
+app.post('/api/orders', requireAuth, requireRole('entrepreneur'), asyncRoute(async (req, res) => {
+  const order = parseOrder(req.body);
+  if (typeof order === 'string') return res.status(400).json({ error: order });
+
+  const reference = `ARB-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+  const [result] = await db.query(
+    `INSERT INTO orders
+      (reference, user_id, title, item_type, expected_quantity, supplier, amount, deposit, delivery_date,
+       buyer_name, buyer_tax_id, unit_price, order_date, payment_term_days)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    [
+      reference,
+      req.userId,
+      order.title,
+      order.itemType,
+      order.expectedQuantity,
+      order.supplier,
+      order.amount,
+      order.deposit,
+      order.deliveryDate,
+      order.buyerName || null,
+      order.buyerTaxId || null,
+      order.unitPrice,
+      order.orderDate,
+      order.paymentTermDays,
+    ],
+  );
+  const [rows] = await db.query(
+  `SELECT o.reference, o.title, o.item_type, o.expected_quantity, o.supplier, o.amount, o.deposit, o.delivery_date, o.stage, o.status, o.created_at,
+    o.funding_model, o.buyer_name, o.buyer_tax_id, o.unit_price, o.order_date, o.payment_term_days, o.delivered_at,
+    o.buyer_arboun_confirmed_at, o.offer_accepted_at, o.finance_approved_at, o.materials_released_at, o.receipt_confirmed_at,
+    o.financing_cost, o.seller_net_amount, 0 AS approved_lot_count, 0 AS total_lot_count, NULL AS current_lot_number,
+    0 AS funded_exposure,
+    NULL AS proof_id, NULL AS proof_filename, NULL AS proof_status, NULL AS proof_stage, NULL AS proof_note,
+    NULL AS proof_lot_number
+   FROM orders o WHERE o.id = ? AND o.user_id = ?`,
+  [result.insertId, req.userId],
+  );
+  return res.status(201).json({ order: serializeOrder(rows[0]) });
+}));
+
+app.post('/api/orders/:reference/accept-offer', requireAuth, requireRole('entrepreneur'), asyncRoute(async (req, res) => {
+  const connection = await db.getConnection();
+  let transactionStarted = false;
+  try {
+    await connection.beginTransaction();
+    transactionStarted = true;
+    const [orders] = await connection.query(
+      `SELECT id, funding_model, status, offer_accepted_at, receipt_confirmed_at
+       FROM orders WHERE reference = ? AND user_id = ? FOR UPDATE`,
+      [req.params.reference, req.userId],
+    );
+    if (!orders[0] || orders[0].funding_model !== 'baya_demo') {
+      await connection.rollback();
+      transactionStarted = false;
+      return res.status(404).json({ error: 'Commande Baya introuvable.' });
+    }
+    if (orders[0].status === 'completed' || orders[0].receipt_confirmed_at) {
+      await connection.rollback();
+      transactionStarted = false;
+      return res.status(409).json({ error: 'Cette offre ne peut plus être acceptée.' });
+    }
+    await connection.query(
+      'UPDATE orders SET offer_accepted_at = COALESCE(offer_accepted_at, CURRENT_TIMESTAMP) WHERE id = ?',
+      [orders[0].id],
+    );
+    const materialsReleased = await releaseInitialBayaMaterials(connection, orders[0].id);
+    await connection.commit();
+    transactionStarted = false;
+    return res.json({ offerAccepted: true, materialsReleased });
+  } catch (error) {
+    if (transactionStarted) await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+}));
+
+app.post('/api/orders/:reference/shop-link', requireAuth, requireRole('entrepreneur'), asyncRoute(async (req, res) => {
+  const [orders] = await db.query(
+    "SELECT id FROM orders WHERE reference = ? AND user_id = ? AND funding_model = 'baya_demo'",
+    [req.params.reference, req.userId],
+  );
+  if (!orders[0]) return res.status(404).json({ error: 'Commande Baya introuvable.' });
+  const token = crypto.randomBytes(32).toString('base64url');
+  await db.query('UPDATE orders SET shop_link_token_hash = ? WHERE id = ?', [
+    hashShopToken(token),
+    orders[0].id,
+  ]);
+  return res.json({ token });
+}));
+
+app.get('/api/public/shop/:token', asyncRoute(async (req, res) => {
+  if (!isValidShopToken(req.params.token)) return res.status(404).json({ error: 'Lien boutique introuvable.' });
+  const shop = await loadPublicShop(req.params.token);
+  if (!shop) return res.status(404).json({ error: 'Lien boutique introuvable.' });
+  return res.json({ shop });
+}));
+
+app.post('/api/public/shop/:token/confirm-arboun', asyncRoute(async (req, res) => {
+  const token = req.params.token;
+  if (!isValidShopToken(token)) return res.status(404).json({ error: 'Lien boutique introuvable.' });
+  const connection = await db.getConnection();
+  try {
+    await connection.beginTransaction();
+    const order = await lockPublicShopOrder(connection, token);
+    if (!order) {
+      await connection.rollback();
+      return res.status(404).json({ error: 'Lien boutique introuvable.' });
+    }
+    if (!order.buyer_arboun_confirmed_at) {
+      if (Number(order.stage) !== 0 || order.status === 'completed') {
+        await connection.rollback();
+        return res.status(409).json({ error: 'La commande ne peut plus recevoir cette confirmation.' });
+      }
+      await connection.query(
+        `UPDATE orders SET deposit = 450, buyer_arboun_confirmed_at = CURRENT_TIMESTAMP,
+          stage = 0, status = 'review'
+         WHERE id = ?`,
+        [order.id],
+      );
+      await recordSimulatedPayment(connection, order.id, 'shop-arboun', 'arboun_locked', 450, order.buyer_name || 'Boutique acheteuse');
+    }
+    await releaseInitialBayaMaterials(connection, order.id);
+    await connection.commit();
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+  const shop = await loadPublicShop(token);
+  return res.json({ shop });
+}));
+
+app.post('/api/public/shop/:token/confirm-receipt', asyncRoute(async (req, res) => {
+  const token = req.params.token;
+  if (!isValidShopToken(token)) return res.status(404).json({ error: 'Lien boutique introuvable.' });
+  const connection = await db.getConnection();
+  try {
+    await connection.beginTransaction();
+    const order = await lockPublicShopOrder(connection, token);
+    if (!order) {
+      await connection.rollback();
+      return res.status(404).json({ error: 'Lien boutique introuvable.' });
+    }
+    if (!order.receipt_confirmed_at) {
+      if (
+        !order.buyer_arboun_confirmed_at
+        || !order.offer_accepted_at
+        || !order.finance_approved_at
+        || !order.materials_released_at
+      ) {
+        await connection.rollback();
+        return res.status(409).json({ error: 'La réception attend la validation des trois conditions de financement.' });
+      }
+      const [lots] = await connection.query(
+        `SELECT COUNT(*) AS total_lots,
+          SUM(CASE WHEN status = 'approved' THEN 1 ELSE 0 END) AS approved_lots
+         FROM order_production_lots WHERE order_id = ?`,
+        [order.id],
+      );
+      if (Number(order.stage) !== 2 || Number(lots[0].total_lots) !== 4 || Number(lots[0].approved_lots) !== 4) {
+        await connection.rollback();
+        return res.status(409).json({ error: 'La réception pourra être confirmée après validation des quatre lots.' });
+      }
+      await connection.query(
+        `UPDATE orders SET receipt_confirmed_at = CURRENT_TIMESTAMP, final_balance_paid_at = CURRENT_TIMESTAMP,
+          delivered_at = CURRENT_DATE,
+          stage = 3, status = 'completed' WHERE id = ?`,
+        [order.id],
+      );
+      await recordSimulatedPayment(connection, order.id, 'final-balance', 'final_balance', 675, 'Baya');
+      await recordSimulatedPayment(connection, order.id, 'financing-cost', 'financing_cost', 225, 'Coût du financement');
+    }
+    await connection.commit();
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+  const shop = await loadPublicShop(token);
+  return res.json({ shop });
+}));
+
+const requireOwnedOrder = asyncRoute(async (req, res, next) => {
+  const [rows] = await db.query(
+    `SELECT id, stage, status, funding_model, buyer_arboun_confirmed_at, offer_accepted_at,
+      finance_approved_at, materials_released_at
+     FROM orders WHERE reference = ? AND user_id = ?`,
+    [req.params.reference, req.userId],
+  );
+  if (!rows[0]) return res.status(404).json({ error: 'Commande introuvable.' });
+  if (rows[0].status === 'completed') return res.status(409).json({ error: 'Cette commande est terminée ; les preuves ne peuvent plus être modifiées.' });
+  if (Number(rows[0].stage) >= 3) return res.status(409).json({ error: 'Toutes les étapes de cette commande sont déjà terminées.' });
+  if (rows[0].funding_model === 'baya_demo') {
+    if (
+      Number(rows[0].stage) !== 1
+      || !rows[0].buyer_arboun_confirmed_at
+      || !rows[0].offer_accepted_at
+      || !rows[0].finance_approved_at
+      || !rows[0].materials_released_at
+    ) {
+      return res.status(409).json({
+        error: Number(rows[0].stage) === 0
+          ? 'Les photos seront disponibles après acceptation de l’offre, blocage de l’arboun et approbation du financeur.'
+          : 'Les quatre lots ont déjà été approuvés.',
+      });
+    }
+    const [lots] = await db.query(
+      `SELECT id, lot_number, quantity, status FROM order_production_lots
+       WHERE order_id = ? AND status <> 'approved'
+       ORDER BY lot_number LIMIT 1`,
+      [rows[0].id],
+    );
+    if (!lots[0]) return res.status(409).json({ error: 'Les quatre lots ont déjà été approuvés.' });
+    const [pendingProofs] = await db.query(
+      "SELECT id FROM order_proofs WHERE production_lot_id = ? AND status = 'pending_review' LIMIT 1",
+      [lots[0].id],
+    );
+    if (pendingProofs.length) return res.status(409).json({ error: 'La photo de ce lot attend déjà une vérification.' });
+    req.order = rows[0];
+    req.productionLot = lots[0];
+    return next();
+  }
+  const [pendingProofs] = await db.query(
+    "SELECT id FROM order_proofs WHERE order_id = ? AND status = 'pending_review' LIMIT 1",
+    [rows[0].id],
+  );
+  if (pendingProofs.length) return res.status(409).json({ error: 'Une preuve de cette étape attend déjà une vérification.' });
+  req.order = rows[0];
+  return next();
+});
+
+app.post(
+  '/api/orders/:reference/proofs',
+  requireAuth,
+  requireRole('entrepreneur'),
+  requireOwnedOrder,
+  uploadProof.single('proof'),
+  asyncRoute(async (req, res) => {
+    if (!req.file) return res.status(400).json({ error: 'Sélectionnez une image JPG, PNG ou WEBP.' });
+    const mimeType = identifyImage(req.file.buffer);
+    if (!mimeType || mimeType !== req.file.mimetype) {
+      return res.status(400).json({ error: 'Le contenu du fichier ne correspond pas à une image JPG, PNG ou WEBP valide.' });
+    }
+    if (req.body.visionConsent !== undefined && !['true', 'false'].includes(req.body.visionConsent)) {
+      return res.status(400).json({ error: 'La valeur du consentement à l’analyse est invalide.' });
+    }
+    const visionConsent = req.body.visionConsent === 'true';
+
+    const storedFilename = `${crypto.randomUUID()}.${mimeType.slice('image/'.length)}`;
+    const filePath = path.join(proofStoragePath, storedFilename);
+    const fileSha256 = crypto.createHash('sha256').update(req.file.buffer).digest('hex');
+    const connection = await db.getConnection();
+    let fileWritten = false;
+    let proofId;
+    let proofOrder;
+    let proofProductionLotQuantity = null;
+    try {
+      await connection.beginTransaction();
+      const [orders] = await connection.query(
+        `SELECT id, stage, status, funding_model, buyer_arboun_confirmed_at, offer_accepted_at,
+          finance_approved_at, materials_released_at, item_type, expected_quantity
+         FROM orders WHERE id = ? AND user_id = ? FOR UPDATE`,
+        [req.order.id, req.userId],
+      );
+      if (!orders[0] || orders[0].status === 'completed' || Number(orders[0].stage) >= 3) {
+        await connection.rollback();
+        return res.status(409).json({ error: 'La commande ne peut plus recevoir de preuve.' });
+      }
+      let productionLotId = null;
+      let proofStage = Number(orders[0].stage);
+      if (orders[0].funding_model === 'baya_demo') {
+        if (
+          proofStage !== 1
+          || !orders[0].buyer_arboun_confirmed_at
+          || !orders[0].offer_accepted_at
+          || !orders[0].finance_approved_at
+          || !orders[0].materials_released_at
+        ) {
+          await connection.rollback();
+          return res.status(409).json({ error: 'La production ne peut pas encore recevoir de preuve.' });
+        }
+        const [lots] = await connection.query(
+          `SELECT id, lot_number, quantity, status FROM order_production_lots
+           WHERE order_id = ? AND status <> 'approved'
+           ORDER BY lot_number LIMIT 1 FOR UPDATE`,
+          [orders[0].id],
+        );
+        if (!lots[0] || Number(lots[0].id) !== Number(req.productionLot.id)) {
+          await connection.rollback();
+          return res.status(409).json({ error: 'Le lot actif a changé ; actualisez la commande.' });
+        }
+        productionLotId = lots[0].id;
+        proofProductionLotQuantity = Number(lots[0].quantity);
+        proofStage = 1;
+      }
+      const [pendingProofs] = await connection.query(
+        orders[0].funding_model === 'baya_demo'
+          ? "SELECT id FROM order_proofs WHERE production_lot_id = ? AND status = 'pending_review' LIMIT 1"
+          : "SELECT id FROM order_proofs WHERE order_id = ? AND status = 'pending_review' LIMIT 1",
+        [productionLotId || orders[0].id],
+      );
+      if (pendingProofs.length) {
+        await connection.rollback();
+        return res.status(409).json({ error: 'Une preuve de cette étape attend déjà une vérification.' });
+      }
+
+      await fs.mkdir(proofStoragePath, { recursive: true });
+      await fs.writeFile(filePath, req.file.buffer, { flag: 'wx' });
+      fileWritten = true;
+      const [result] = await connection.query(
+        `INSERT INTO order_proofs
+          (order_id, production_lot_id, stage, original_filename, stored_filename, mime_type, file_size, file_sha256, vision_consent, vision_consent_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, IF(?, CURRENT_TIMESTAMP, NULL))`,
+        [
+          orders[0].id,
+          productionLotId,
+          proofStage,
+          safeOriginalFilename(req.file.originalname),
+          storedFilename,
+          mimeType,
+          req.file.size,
+          fileSha256,
+          visionConsent,
+          visionConsent,
+        ],
+      );
+      if (productionLotId) {
+        await connection.query(
+          "UPDATE order_production_lots SET status = 'pending_review' WHERE id = ?",
+          [productionLotId],
+        );
+      }
+      await connection.commit();
+      proofId = result.insertId;
+      proofOrder = orders[0];
+    } catch (error) {
+      await connection.rollback();
+      if (fileWritten) {
+        try {
+          await fs.unlink(filePath);
+        } catch (cleanupError) {
+          if (cleanupError.code !== 'ENOENT') console.error('Échec du nettoyage du fichier de preuve:', cleanupError);
+        }
+      }
+      throw error;
+    } finally {
+      connection.release();
+    }
+
+    let visionStatus = 'not_requested';
+    let visionErrorType = null;
+    let analysisReused = false;
+    if (visionConsent) {
+      visionStatus = 'unavailable';
+      if (proofOrder.item_type && proofOrder.expected_quantity !== null) {
+        const visionExpectedQuantity = proofProductionLotQuantity ?? Number(proofOrder.expected_quantity);
+        let analysis = await loadVisionAnalysisCache(fileSha256);
+        analysisReused = Boolean(analysis);
+        if (!analysis) {
+          try {
+            analysis = await app.locals.analyzeProductionPhoto({
+              imageBuffer: req.file.buffer,
+              mimeType,
+              expectedQuantity: visionExpectedQuantity,
+              itemType: proofOrder.item_type,
+              onRetry: (error) => logVisionAnalysisFailure(error, proofId),
+            });
+          } catch (error) {
+            visionErrorType = error.errorType || (error.name === 'AbortError' ? 'timeout' : 'service_unavailable');
+            logVisionAnalysisFailure(error, proofId);
+          }
+        }
+
+        if (analysis) {
+          analysis = await saveVisionAnalysisCache(fileSha256, analysis);
+          await saveProofVisionResult(proofId, analysis, visionExpectedQuantity, analysisReused);
+          visionStatus = 'completed';
+        } else {
+          await markProofVisionUnavailable(proofId, visionErrorType);
+        }
+      } else {
+        visionErrorType = 'service_unavailable';
+        logVisionAnalysisFailure(new Error('Le type ou la quantité attendue est absent de la commande.'), proofId);
+        await markProofVisionUnavailable(proofId, visionErrorType);
+      }
+    }
+
+    return res.status(201).json({
+      proof: {
+        id: proofId,
+        name: safeOriginalFilename(req.file.originalname),
+        status: 'pending_review',
+        stage: Number(proofOrder.stage),
+        productionLotNumber: req.productionLot ? Number(req.productionLot.lot_number) : null,
+        note: null,
+        visionStatus,
+        visionErrorType,
+        visionReason: visionErrorType ? visionUnavailableReason(visionErrorType) : null,
+        analysisReused,
+      },
+    });
+  }),
+);
+
+app.get('/api/orders/:reference/proofs/:proofId/file', requireAuth, asyncRoute(async (req, res) => {
+  if (!/^\d+$/.test(req.params.proofId)) return res.status(404).json({ error: 'Preuve introuvable.' });
+  const [rows] = await db.query(
+    `SELECT p.stored_filename, p.original_filename, p.mime_type
+     FROM order_proofs p
+     JOIN orders o ON o.id = p.order_id
+     WHERE p.id = ? AND o.reference = ? AND (o.user_id = ? OR ? = 'finance')`,
+    [Number(req.params.proofId), req.params.reference, req.userId, req.userRole],
+  );
+  if (!rows[0]) return res.status(404).json({ error: 'Preuve introuvable.' });
+
+  const filePath = path.join(proofStoragePath, rows[0].stored_filename);
+  res.set({
+    'Content-Type': rows[0].mime_type,
+    'Content-Disposition': `inline; filename*=UTF-8''${encodeURIComponent(rows[0].original_filename)}`,
+    'X-Content-Type-Options': 'nosniff',
+    'Cache-Control': 'private, no-store',
+  });
+  try {
+    await fs.access(filePath);
+  } catch (error) {
+    if (error.code === 'ENOENT') return res.status(404).json({ error: 'Le fichier de preuve est introuvable.' });
+    throw error;
+  }
+  return res.sendFile(filePath);
+}));
+
+app.get('/api/review/baya-orders', requireAuth, requireRole('finance'), asyncRoute(async (_req, res) => {
+  const [rows] = await db.query(
+    `SELECT o.id, o.user_id, o.reference, o.title, o.amount, o.deposit, o.stage, o.status, o.buyer_name,
+      o.financing_cost, o.seller_net_amount,
+      o.buyer_arboun_confirmed_at, o.offer_accepted_at, o.finance_approved_at, o.materials_released_at,
+      o.receipt_confirmed_at, o.payment_term_days,
+      (SELECT COALESCE(SUM(payment.amount), 0) FROM simulated_payments payment
+       WHERE payment.order_id = o.id AND payment.event_type IN ('materials_supplier', 'production_lot')) AS funded_exposure,
+      (SELECT COALESCE(SUM(payment.amount), 0) FROM simulated_payments payment
+       WHERE payment.order_id = o.id AND payment.event_type = 'arboun_locked') AS arboun_received_amount,
+      (SELECT COALESCE(SUM(payment.amount), 0) FROM simulated_payments payment
+       WHERE payment.order_id = o.id AND payment.event_type = 'final_balance') AS final_balance_paid_amount
+     FROM orders o
+     WHERE o.funding_model = 'baya_demo'
+     ORDER BY o.created_at DESC`,
+  );
+  const [paymentRows] = rows.length
+    ? await db.query(
+      `SELECT payment.order_id, payment.event_type, payment.amount, payment.counterparty, lot.lot_number
+       FROM simulated_payments payment
+       LEFT JOIN order_production_lots lot ON lot.id = payment.production_lot_id
+       WHERE payment.order_id IN (?) AND payment.event_type IN ('materials_supplier', 'production_lot')
+       ORDER BY payment.created_at DESC, payment.id DESC`,
+      [rows.map((row) => row.id)],
+    )
+    : [[]];
+  const [lotRows] = rows.length
+    ? await db.query(
+      `SELECT order_id, lot_number, quantity, payout_amount, status, decision_type
+       FROM order_production_lots WHERE order_id IN (?) ORDER BY order_id, lot_number`,
+      [rows.map((row) => row.id)],
+    )
+    : [[]];
+  const latestPayments = new Map();
+  const productionLotsByOrder = new Map();
+  for (const payment of paymentRows) {
+    if (!latestPayments.has(Number(payment.order_id))) latestPayments.set(Number(payment.order_id), payment);
+  }
+  for (const lot of lotRows) {
+    const orderId = Number(lot.order_id);
+    if (!productionLotsByOrder.has(orderId)) productionLotsByOrder.set(orderId, []);
+    productionLotsByOrder.get(orderId).push({
+      lotNumber: Number(lot.lot_number),
+      quantity: Number(lot.quantity),
+      payoutAmount: Number(lot.payout_amount),
+      status: lot.status,
+      decisionType: lot.decision_type,
+    });
+  }
+  const analyses = await Promise.all(rows.map((row) => loadDossierAnalysis(row)));
+  return res.json({
+    orders: rows.map((row, index) => {
+      const fundedExposure = Number(row.funded_exposure);
+      const arbounReceivedAmount = Number(row.arboun_received_amount);
+      const finalBalancePaidAmount = Number(row.final_balance_paid_amount);
+      const receiptConfirmed = Boolean(row.receipt_confirmed_at);
+      const lastPayment = latestPayments.get(Number(row.id));
+      return {
+        reference: row.reference,
+        title: row.title,
+        amount: Number(row.amount),
+        financingCost: Number(row.financing_cost),
+        sellerNetAmount: Number(row.seller_net_amount),
+        deposit: Number(row.deposit),
+        paymentTermDays: row.payment_term_days === null ? 45 : Number(row.payment_term_days),
+        stage: Number(row.stage),
+        status: row.status,
+        buyerArbounConfirmed: Boolean(row.buyer_arboun_confirmed_at),
+        offerAccepted: Boolean(row.offer_accepted_at),
+        financeApproved: Boolean(row.finance_approved_at),
+        materialsReleased: Boolean(row.materials_released_at),
+        receiptConfirmed,
+        fundedExposure,
+        exposure: receiptConfirmed
+          ? fundedExposure + finalBalancePaidAmount - arbounReceivedAmount
+          : fundedExposure,
+        arbounReceivedAmount,
+        finalBalancePaidAmount,
+        lastPayment: lastPayment ? {
+          eventType: lastPayment.event_type,
+          amount: Number(lastPayment.amount),
+          counterparty: lastPayment.counterparty,
+          lotNumber: lastPayment.lot_number === null ? null : Number(lastPayment.lot_number),
+        } : null,
+        productionLots: productionLotsByOrder.get(Number(row.id)) || [],
+        analysis: analyses[index],
+      };
+    }),
+  });
+}));
+
+app.post('/api/review/baya-orders/:reference/approve', requireAuth, requireRole('finance'), asyncRoute(async (req, res) => {
+  const connection = await db.getConnection();
+  let transactionStarted = false;
+  try {
+    await connection.beginTransaction();
+    transactionStarted = true;
+    const [orders] = await connection.query(
+      `SELECT id, funding_model, status, finance_approved_at, receipt_confirmed_at
+       FROM orders WHERE reference = ? FOR UPDATE`,
+      [req.params.reference],
+    );
+    if (!orders[0] || orders[0].funding_model !== 'baya_demo') {
+      await connection.rollback();
+      transactionStarted = false;
+      return res.status(404).json({ error: 'Dossier Baya introuvable.' });
+    }
+    if (orders[0].status === 'completed' || orders[0].receipt_confirmed_at) {
+      await connection.rollback();
+      transactionStarted = false;
+      return res.status(409).json({ error: 'Ce dossier est déjà terminé.' });
+    }
+    await connection.query(
+      'UPDATE orders SET finance_approved_at = COALESCE(finance_approved_at, CURRENT_TIMESTAMP) WHERE id = ?',
+      [orders[0].id],
+    );
+    const materialsReleased = await releaseInitialBayaMaterials(connection, orders[0].id);
+    await connection.commit();
+    transactionStarted = false;
+    return res.json({ financeApproved: true, materialsReleased });
+  } catch (error) {
+    if (transactionStarted) await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+}));
+
+app.get('/api/review/proofs', requireAuth, requireRole('finance'), asyncRoute(async (_req, res) => {
+  const [rows] = await db.query(
+    `SELECT p.id AS proof_id, p.stage AS proof_stage, p.original_filename, p.file_size, p.mime_type, p.uploaded_at,
+      p.vision_consent, p.vision_status, p.vision_article_count, p.vision_article_type,
+      p.vision_matches_order, p.vision_confidence, p.vision_notes, p.vision_suggestion, p.vision_analyzed_at,
+      p.vision_error_type, p.vision_cache_hit,
+      (SELECT COUNT(*) FROM order_proofs duplicate
+       WHERE duplicate.file_sha256 = p.file_sha256 AND duplicate.id <> p.id) AS duplicate_proof_count,
+      lot.lot_number AS production_lot_number, lot.quantity AS production_lot_quantity,
+      o.reference, o.title, o.item_type, o.expected_quantity, o.supplier, o.amount, o.deposit, o.delivery_date,
+      o.stage AS order_stage, o.funding_model,
+      u.email AS entrepreneur_email,
+      (SELECT COUNT(*) FROM orders previous
+       WHERE previous.user_id = o.user_id AND previous.status = 'completed') AS completed_order_count,
+      (SELECT COUNT(*) FROM order_proofs rejected
+       WHERE rejected.order_id = o.id AND rejected.stage = p.stage AND rejected.status = 'rejected') AS rejected_proof_count
+     FROM order_proofs p
+     JOIN orders o ON o.id = p.order_id
+     LEFT JOIN order_production_lots lot ON lot.id = p.production_lot_id
+     JOIN users u ON u.id = o.user_id
+     WHERE p.status = 'pending_review' AND p.stage = o.stage AND o.status <> 'completed'
+     ORDER BY p.uploaded_at ASC`,
+  );
+  return res.json({
+    proofs: rows.map((row) => ({
+      id: Number(row.proof_id),
+      stage: Number(row.proof_stage),
+      productionLotNumber: row.production_lot_number === null ? null : Number(row.production_lot_number),
+      productionLotQuantity: row.production_lot_quantity === null ? null : Number(row.production_lot_quantity),
+      vision: row.vision_status === 'completed' ? {
+        articleCount: Number(row.vision_article_count),
+        articleType: row.vision_article_type,
+        matchesOrder: Boolean(row.vision_matches_order),
+        confidence: Number(row.vision_confidence),
+        notes: row.vision_notes,
+        suggestion: row.vision_suggestion,
+        analyzedAt: row.vision_analyzed_at,
+        reusedFromCache: Boolean(row.vision_cache_hit),
+      } : {
+        status: row.vision_status,
+        consentGranted: Boolean(row.vision_consent),
+        errorType: row.vision_error_type,
+        unavailableReason: row.vision_error_type
+          ? visionUnavailableReason(row.vision_error_type)
+          : null,
+      },
+      name: row.original_filename,
+      size: Number(row.file_size),
+      mimeType: row.mime_type,
+      possibleDuplicate: Number(row.duplicate_proof_count) > 0,
+      uploadedAt: row.uploaded_at,
+      order: {
+        reference: row.reference,
+        title: row.title,
+        itemType: row.item_type,
+        expectedQuantity: row.expected_quantity === null ? null : Number(row.expected_quantity),
+        supplier: row.supplier,
+        amount: Number(row.amount),
+        deposit: Number(row.deposit),
+        deliveryDate: typeof row.delivery_date === 'string'
+          ? row.delivery_date.slice(0, 10)
+          : `${row.delivery_date.getFullYear()}-${String(row.delivery_date.getMonth() + 1).padStart(2, '0')}-${String(row.delivery_date.getDate()).padStart(2, '0')}`,
+        stage: Number(row.order_stage),
+        fundingModel: row.funding_model,
+      },
+      entrepreneurEmail: row.entrepreneur_email,
+      assistance: buildReviewAssistance({
+        amount: row.amount,
+        deposit: row.deposit,
+        deliveryDate: typeof row.delivery_date === 'string'
+          ? row.delivery_date.slice(0, 10)
+          : `${row.delivery_date.getFullYear()}-${String(row.delivery_date.getMonth() + 1).padStart(2, '0')}-${String(row.delivery_date.getDate()).padStart(2, '0')}`,
+        rejectedProofCount: row.rejected_proof_count,
+        completedOrderCount: row.completed_order_count,
+      }),
+    })),
+  });
+}));
+
+app.post('/api/review/proofs/:proofId/reanalyze', requireAuth, requireRole('finance'), asyncRoute(async (req, res) => {
+  const proofId = /^\d+$/.test(req.params.proofId) ? Number(req.params.proofId) : 0;
+  if (!proofId) return res.status(400).json({ error: 'Identifiant de preuve invalide.' });
+
+  const [rows] = await db.query(
+    `SELECT p.id, p.order_id, p.stage AS proof_stage, p.status AS proof_status, p.vision_status, p.stored_filename,
+      p.mime_type, p.file_sha256, p.vision_consent,
+      o.stage AS order_stage, o.status AS order_status, o.funding_model, o.item_type, o.expected_quantity,
+      lot.quantity AS production_lot_quantity
+     FROM order_proofs p
+     JOIN orders o ON o.id = p.order_id
+     LEFT JOIN order_production_lots lot ON lot.id = p.production_lot_id
+     WHERE p.id = ?`,
+    [proofId],
+  );
+  const proof = rows[0];
+  if (!proof) return res.status(404).json({ error: 'Preuve introuvable.' });
+  if (
+    proof.proof_status !== 'pending_review'
+    || proof.vision_status !== 'unavailable'
+    || Number(proof.proof_stage) !== Number(proof.order_stage)
+    || proof.order_status === 'completed'
+  ) {
+    return res.status(409).json({ error: 'Cette preuve ne peut plus être analysée.' });
+  }
+  if (!proof.vision_consent) {
+    return res.status(409).json({ error: 'Le consentement à l’analyse Gemini n’a pas été donné.' });
+  }
+  if (!proof.item_type || proof.expected_quantity === null) {
+    return res.status(409).json({ error: 'Le type ou la quantité attendue manque à cette commande.' });
+  }
+  if (path.basename(proof.stored_filename) !== proof.stored_filename) {
+    return res.status(409).json({ error: 'Le nom du fichier de preuve est invalide.' });
+  }
+
+  let imageBuffer;
+  try {
+    imageBuffer = await fs.readFile(path.join(proofStoragePath, proof.stored_filename));
+  } catch (error) {
+    if (error.code === 'ENOENT') return res.status(404).json({ error: 'Le fichier de preuve est introuvable.' });
+    throw error;
+  }
+  const mimeType = identifyImage(imageBuffer);
+  if (!mimeType || mimeType !== proof.mime_type) {
+    return res.status(409).json({ error: 'Le contenu du fichier ne correspond plus à la preuve enregistrée.' });
+  }
+  const fileSha256 = crypto.createHash('sha256').update(imageBuffer).digest('hex');
+  if (proof.file_sha256 && proof.file_sha256 !== fileSha256) {
+    return res.status(409).json({ error: 'L’empreinte du fichier ne correspond plus à la preuve enregistrée.' });
+  }
+  if (!proof.file_sha256) {
+    await db.query('UPDATE order_proofs SET file_sha256 = ? WHERE id = ?', [fileSha256, proofId]);
+  }
+
+  const expectedQuantity = proof.production_lot_quantity === null
+    ? Number(proof.expected_quantity)
+    : Number(proof.production_lot_quantity);
+  let analysis = await loadVisionAnalysisCache(fileSha256);
+  const analysisReused = Boolean(analysis);
+  if (!analysis) {
+    try {
+      analysis = await app.locals.analyzeProductionPhoto({
+        imageBuffer,
+        mimeType,
+        expectedQuantity,
+        itemType: proof.item_type,
+        onRetry: (error) => logVisionAnalysisFailure(error, proofId),
+      });
+    } catch (error) {
+      const errorType = error.errorType || (error.name === 'AbortError' ? 'timeout' : 'service_unavailable');
+      logVisionAnalysisFailure(error, proofId);
+      await markProofVisionUnavailable(proofId, errorType);
+      return res.status(503).json({ error: visionUnavailableReason(errorType), visionStatus: 'unavailable' });
+    }
+  }
+
+  analysis = await saveVisionAnalysisCache(fileSha256, analysis);
+  await saveProofVisionResult(proofId, analysis, expectedQuantity, analysisReused);
+  return res.json({
+    visionStatus: 'completed',
+    analysisReused,
+    message: analysisReused ? 'Analyse déjà réalisée.' : 'Analyse relancée.',
+  });
+}));
+
+app.post('/api/review/proofs/:proofId/decision', requireAuth, requireRole('finance'), asyncRoute(async (req, res) => {
+  const proofId = /^\d+$/.test(req.params.proofId) ? Number(req.params.proofId) : 0;
+  const decision = req.body.decision;
+  const note = typeof req.body.note === 'string' ? req.body.note.trim() : '';
+  if (!proofId) return res.status(400).json({ error: 'Identifiant de preuve invalide.' });
+  if (!['approved', 'rejected'].includes(decision)) return res.status(400).json({ error: 'La décision doit être « approved » ou « rejected ».' });
+  if (note.length > 500) return res.status(400).json({ error: 'Le commentaire ne peut pas dépasser 500 caractères.' });
+  if (decision === 'rejected' && !note) return res.status(400).json({ error: 'Un motif est requis pour refuser une preuve.' });
+
+  const connection = await db.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [proofRefs] = await connection.query(
+      'SELECT order_id FROM order_proofs WHERE id = ?',
+      [proofId],
+    );
+    if (!proofRefs[0]) {
+      await connection.rollback();
+      return res.status(404).json({ error: 'Preuve introuvable.' });
+    }
+    const [orders] = await connection.query(
+      `SELECT id, stage, status, funding_model, buyer_arboun_confirmed_at, offer_accepted_at,
+        finance_approved_at, materials_released_at
+       FROM orders WHERE id = ? FOR UPDATE`,
+      [proofRefs[0].order_id],
+    );
+    if (!orders[0]) {
+      await connection.rollback();
+      return res.status(404).json({ error: 'Commande introuvable.' });
+    }
+    const [proofs] = await connection.query(
+      'SELECT id, order_id, stage, status, production_lot_id FROM order_proofs WHERE id = ? FOR UPDATE',
+      [proofId],
+    );
+    const proof = proofs[0];
+    if (!proof) {
+      await connection.rollback();
+      return res.status(404).json({ error: 'Preuve introuvable.' });
+    }
+    if (proof.status !== 'pending_review') {
+      await connection.rollback();
+      return res.status(409).json({ error: 'Cette preuve a déjà été examinée.' });
+    }
+    if (Number(proof.stage) !== Number(orders[0].stage) || orders[0].status === 'completed') {
+      await connection.rollback();
+      return res.status(409).json({ error: 'Cette preuve ne correspond plus à l’étape actuelle de la commande.' });
+    }
+
+    if (orders[0].funding_model === 'baya_demo') {
+      if (
+        Number(orders[0].stage) !== 1
+        || !orders[0].buyer_arboun_confirmed_at
+        || !orders[0].offer_accepted_at
+        || !orders[0].finance_approved_at
+        || !orders[0].materials_released_at
+        || !proof.production_lot_id
+      ) {
+        await connection.rollback();
+        return res.status(409).json({ error: 'La preuve ne correspond pas à un lot de production actif.' });
+      }
+      const [lots] = await connection.query(
+        'SELECT id, lot_number, payout_amount, status FROM order_production_lots WHERE id = ? AND order_id = ? FOR UPDATE',
+        [proof.production_lot_id, proof.order_id],
+      );
+      if (!lots[0] || lots[0].status !== 'pending_review') {
+        await connection.rollback();
+        return res.status(409).json({ error: 'Ce lot n’attend plus de vérification.' });
+      }
+    }
+
+    await connection.query(
+      'UPDATE order_proofs SET status = ?, reviewed_by = ?, review_note = ?, reviewed_at = CURRENT_TIMESTAMP WHERE id = ?',
+      [decision, req.userId, note || null, proofId],
+    );
+    let orderStage = Number(orders[0].stage);
+    let orderStatus = orders[0].status;
+    if (orders[0].funding_model === 'baya_demo') {
+      const [lotRows] = await connection.query(
+        'SELECT id, lot_number, payout_amount FROM order_production_lots WHERE id = ? AND order_id = ?',
+        [proof.production_lot_id, proof.order_id],
+      );
+      const lot = lotRows[0];
+      if (decision === 'approved') {
+        await connection.query(
+          `UPDATE order_production_lots SET status = 'approved', decision_type = 'finance_review',
+            approved_at = CURRENT_TIMESTAMP, paid_at = CURRENT_TIMESTAMP WHERE id = ?`,
+          [lot.id],
+        );
+        await recordSimulatedPayment(
+          connection,
+          proof.order_id,
+          `production-lot-${lot.lot_number}`,
+          'production_lot',
+          Number(lot.payout_amount),
+          'Baya',
+          lot.id,
+        );
+        if (Number(lot.lot_number) < 4) {
+          const [nextLots] = await connection.query(
+            `SELECT id, lot_number FROM order_production_lots
+             WHERE order_id = ? AND lot_number = ? FOR UPDATE`,
+            [proof.order_id, Number(lot.lot_number) + 1],
+          );
+          if (!nextLots[0]) throw new Error(`Le lot ${Number(lot.lot_number) + 1} est absent de la commande Baya.`);
+          await recordSimulatedPayment(
+            connection,
+            proof.order_id,
+            `materials-lot-${nextLots[0].lot_number}`,
+            'materials_supplier',
+            750,
+            'Fournisseur d’alfa',
+            nextLots[0].id,
+          );
+        }
+        const [approvedLots] = await connection.query(
+          "SELECT COUNT(*) AS count FROM order_production_lots WHERE order_id = ? AND status = 'approved'",
+          [proof.order_id],
+        );
+        orderStage = Number(approvedLots[0].count) === 4 ? 2 : 1;
+        orderStatus = 'in_progress';
+        await connection.query('UPDATE orders SET stage = ?, status = ? WHERE id = ?', [
+          orderStage,
+          orderStatus,
+          proof.order_id,
+        ]);
+      } else {
+        await connection.query(
+          "UPDATE order_production_lots SET status = 'rejected', decision_type = NULL WHERE id = ?",
+          [lot.id],
+        );
+      }
+    } else if (decision === 'approved') {
+      orderStage += 1;
+      orderStatus = orderStage >= 3 ? 'completed' : 'in_progress';
+      await connection.query('UPDATE orders SET stage = ?, status = ? WHERE id = ?', [
+        orderStage,
+        orderStatus,
+        proof.order_id,
+      ]);
+    }
+    await connection.commit();
+    return res.json({
+      proof: { id: proofId, status: decision, note: note || null },
+      order: { stage: orderStage, status: orderStatus },
+    });
+  } catch (error) {
+    await connection.rollback();
+    throw error;
+  } finally {
+    connection.release();
+  }
+}));
+
+app.use((error, _req, res, _next) => {
+  console.error('API error:', error);
+  if (error.type === 'entity.parse.failed') return res.status(400).json({ error: 'Corps JSON invalide.' });
+  if (error instanceof multer.MulterError) {
+    if (error.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: 'La photo doit faire 5 Mo maximum.' });
+    if (error.code === 'LIMIT_UNEXPECTED_FILE') {
+      const field = _req.path === '/api/order-documents/analyze' ? 'document' : 'proof';
+      return res.status(400).json({ error: `Envoyez une seule image dans le champ « ${field} ».` });
+    }
+    return res.status(400).json({ error: 'Fichier de preuve invalide.' });
+  }
+  if (error.message.startsWith('Format non accepté.')) return res.status(400).json({ error: error.message });
+  return res.status(500).json({ error: 'Une erreur interne est survenue.' });
+});
+
+const port = process.env.PORT || 5000;
+if (require.main === module) {
+  app.listen(port, () => console.log('API sur le port', port));
+}
+
+module.exports = { app };

@@ -1,0 +1,40 @@
+{
+  "algorithm": "regression_logistique",
+  "target": "paiement_a_temps",
+  "seed": 42,
+  "trainingExamples": 1000,
+  "testFraction": 0.2,
+  "featureNames": [
+    "anciennete_boutique",
+    "nb_commandes_honorees",
+    "retard_moyen_jours",
+    "nb_retards"
+  ],
+  "means": [
+    5.33125,
+    15.57125,
+    14.342268949620193,
+    4.14125
+  ],
+  "standardDeviations": [
+    3.449496113564998,
+    10.871978818848936,
+    13.330683666476288,
+    3.7404944108366207
+  ],
+  "coefficients": [
+    1.2204559110610662,
+    0.43607822714455147,
+    -1.4619872965019738,
+    -0.9825665367318897
+  ],
+  "intercept": -0.8317071886549801,
+  "metrics": {
+    "accuracy": 0.885,
+    "recallByClass": {
+      "0": 0.9351851851851852,
+      "1": 0.8260869565217391
+    },
+    "rocAuc": 0.9537037037037037
+  }
+}

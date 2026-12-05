@@ -1,0 +1,44 @@
+{
+  "algorithm": "regression_logistique",
+  "target": "livraison_a_temps",
+  "seed": 42,
+  "trainingExamples": 1000,
+  "testFraction": 0.2,
+  "featureNames": [
+    "mois_activite",
+    "nb_commandes_livrees",
+    "nb_livraisons_a_temps",
+    "incident_declare",
+    "montant_commande_vs_historique"
+  ],
+  "means": [
+    38.11,
+    15.68,
+    12.09125,
+    0.27875,
+    1.4321440769038458
+  ],
+  "standardDeviations": [
+    32.627678434114785,
+    11.832692001400183,
+    12.912897561643577,
+    0.448384252065125,
+    0.5889120240833677
+  ],
+  "coefficients": [
+    0.8274206583100137,
+    1.6705931517150319,
+    1.2131626584834132,
+    -0.8932149967036164,
+    -0.6597235799136497
+  ],
+  "intercept": 1.2711221796051135,
+  "metrics": {
+    "accuracy": 0.87,
+    "recallByClass": {
+      "0": 0.8488372093023255,
+      "1": 0.8859649122807017
+    },
+    "rocAuc": 0.9482864137086904
+  }
+}
