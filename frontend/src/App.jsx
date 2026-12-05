@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import './App.css';
+import AssistantPage from './AssistantPage';
 
 const steps = [
   { title: 'Achat des matières', short: 'Matières', share: 40 },
@@ -455,6 +456,7 @@ function AuthenticatedApp() {
 
   function signOut() {
     sessionStorage.removeItem('arboun-token');
+    sessionStorage.removeItem('arboun-assistant-history');
     setToken('');
     setOrders([]);
     setTransactions([]);
@@ -872,6 +874,9 @@ function AuthenticatedApp() {
             <button className={activePage === 'history' ? 'nav-item active' : 'nav-item'} onClick={() => setActivePage('history')}>
               <span className="nav-icon">◷</span> Historique
             </button>
+            <button className={activePage === 'assistant' ? 'nav-item active' : 'nav-item'} onClick={() => setActivePage('assistant')}>
+              <span className="nav-icon">✦</span> Assistant IA
+            </button>
           </> : <>
             <button className={activePage === 'overview' ? 'nav-item active' : 'nav-item'} onClick={() => setActivePage('overview')}>
               <span className="nav-icon">⌂</span> Vue d’ensemble
@@ -889,13 +894,16 @@ function AuthenticatedApp() {
             <button className={activePage === 'history' ? 'nav-item active' : 'nav-item'} onClick={() => setActivePage('history')}>
               <span className="nav-icon">◷</span> Historique
             </button>
+            <button className={activePage === 'assistant' ? 'nav-item active' : 'nav-item'} onClick={() => setActivePage('assistant')}>
+              <span className="nav-icon">✦</span> Assistant IA
+            </button>
           </>}
         </nav>
         <div className="sidebar-help">
           <div className="help-symbol">?</div>
           <strong>Besoin d’aide ?</strong>
-          <p>Notre équipe est là pour vous accompagner.</p>
-          <button onClick={() => showNotice('Le support sera bientôt disponible.')}>Contacter l’équipe <span>→</span></button>
+          <p>Posez vos questions en français, arabe ou derja.</p>
+          <button onClick={() => setActivePage('assistant')}>Ouvrir l’assistant <span>→</span></button>
         </div>
         <div className="profile-switch">
           <div className="avatar">BD</div>
@@ -1047,6 +1055,7 @@ function AuthenticatedApp() {
               onOpenHistory={() => setActivePage('history')}
             />
           )}
+          {activePage === 'assistant' && <AssistantPage token={token} role={user?.role} />}
           {activePage === 'history' && (
             <HistoryPage
               transactions={transactions}
@@ -1158,7 +1167,7 @@ function AuthenticatedApp() {
 }
 
 function pageTitle(page) {
-  return ({ overview: 'Vue d’ensemble', orders: 'Mes commandes', passport: 'Mon passeport', wallet: 'Mon portefeuille', history: 'Historique', review: 'Revue des preuves' })[page];
+  return ({ overview: 'Vue d’ensemble', orders: 'Mes commandes', passport: 'Mon passeport', wallet: 'Mon portefeuille', history: 'Historique', review: 'Revue des preuves', assistant: 'Assistant IA' })[page];
 }
 
 function PublicShopPage({ token }) {

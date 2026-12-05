@@ -11,6 +11,9 @@ const db = require('./db');
 const { buildReviewAssistance } = require('../../ai/review-assistant');
 const { analyzeDossier } = require('./scores');
 const { buildFinancePortfolio, buildTransactionHistory, buildWallet } = require('./wallet');
+const { createLlmService } = require('./llm');
+const { createRetriever } = require('./rag');
+const { createAssistantHandlers } = require('./assistant');
 const {
   buildVisionSuggestion,
   createOrderDocumentAnalyzer,
@@ -24,6 +27,7 @@ if (!process.env.JWT_SECRET) throw new Error('JWT_SECRET doit être défini dans
 const app = express();
 app.locals.analyzeProductionPhoto = createVisionAnalyzer();
 app.locals.analyzeOrderDocument = createOrderDocumentAnalyzer();
+app.locals.assistantLlm = createLlmService();
 app.use(cors());
 app.use(express.json({ limit: '100kb' }));
 const proofStoragePath = path.join(__dirname, '..', 'uploads', 'proofs');
@@ -678,6 +682,20 @@ const requireRole = (role) => (req, res, next) => {
   }
   return next();
 };
+
+// Assistant IA (Qwen via Ollama + RAG). Ollama n'est jamais exposé au navigateur :
+// seul ce backend l'appelle, et uniquement pour un utilisateur connecté.
+let assistantRetriever = null;
+const assistant = createAssistantHandlers({
+  db,
+  getLlm: () => app.locals.assistantLlm,
+  getRetriever: () => {
+    if (!assistantRetriever) assistantRetriever = createRetriever({ llm: app.locals.assistantLlm });
+    return assistantRetriever;
+  },
+});
+app.get('/api/assistant/status', requireAuth, asyncRoute(assistant.status));
+app.post('/api/assistant', requireAuth, asyncRoute(assistant.ask));
 
 app.get('/api/me', requireAuth, (req, res) => {
   res.json({ user: { id: req.userId, email: req.userEmail, role: req.userRole } });
