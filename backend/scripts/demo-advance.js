@@ -16,7 +16,7 @@ async function advanceDemo() {
     }
 
     const [lots] = await connection.query(
-      `SELECT id, lot_number, quantity, payout_amount, status
+      `SELECT id, lot_number, quantity, payout_amount, materials_released_on_validation, status
        FROM order_production_lots WHERE order_id = ? ORDER BY lot_number FOR UPDATE`,
       [order.id],
     );
@@ -50,7 +50,7 @@ async function advanceDemo() {
            event_type = VALUES(event_type), amount = VALUES(amount), counterparty = VALUES(counterparty)`,
         [order.id, lot.id, `production-lot-${lot.lot_number}`, Number(lot.payout_amount)],
       );
-      if (Number(lot.lot_number) < 4) {
+      if (Number(lot.materials_released_on_validation) > 0) {
         const [nextLots] = await connection.query(
           `SELECT id, lot_number FROM order_production_lots
            WHERE order_id = ? AND lot_number = ? FOR UPDATE`,
@@ -60,10 +60,15 @@ async function advanceDemo() {
         await connection.query(
           `INSERT INTO simulated_payments
             (order_id, production_lot_id, event_key, event_type, amount, counterparty)
-           VALUES (?, ?, ?, 'materials_supplier', 750, 'Fournisseur d’alfa')
+           VALUES (?, ?, ?, 'materials_supplier', ?, 'Fournisseur d’alfa')
            ON DUPLICATE KEY UPDATE production_lot_id = VALUES(production_lot_id),
              event_type = VALUES(event_type), amount = VALUES(amount), counterparty = VALUES(counterparty)`,
-          [order.id, nextLots[0].id, `materials-lot-${nextLots[0].lot_number}`],
+          [
+            order.id,
+            nextLots[0].id,
+            `materials-lot-${nextLots[0].lot_number}`,
+            lot.materials_released_on_validation,
+          ],
         );
       }
     }
@@ -74,7 +79,7 @@ async function advanceDemo() {
     );
   });
 
-  console.log('Lots 2, 3 et 4 approuvés ; versements simulés enregistrés.');
+  console.log('Lots suivants approuvés ; versements simulés enregistrés.');
   console.log('La commande attend maintenant la confirmation de réception par la boutique.');
 }
 

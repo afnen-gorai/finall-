@@ -60,7 +60,12 @@ async function disputeCountsByOrder(db, orderIds) {
   }
 }
 
-function createDisputeHandlers({ db, audit, notify = async () => {} }) {
+function createDisputeHandlers({
+  db,
+  audit,
+  notify = async () => {},
+  onClose = async () => {},
+}) {
   async function list(req, res) {
     const ownOnly = req.userRole === 'entrepreneur';
     const [rows] = await db.query(
@@ -122,6 +127,7 @@ function createDisputeHandlers({ db, audit, notify = async () => {} }) {
 
     await audit(req, 'dispute.resolve', { orderReference: rows[0].reference, target: `litige #${disputeId}`, details: { status } });
     await notify({ dispute: { id: disputeId, status }, order: { reference: rows[0].reference, title: rows[0].title, user_id: rows[0].user_id }, closed: true });
+    await onClose({ dispute: serializeDispute(rows[0]), order: rows[0] });
     return res.json({ dispute: serializeDispute(rows[0]) });
   }
 

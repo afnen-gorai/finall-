@@ -6,6 +6,7 @@ const { createHash, randomBytes, randomUUID } = require('crypto');
 const bcrypt = require('bcryptjs');
 const db = require('../src/db');
 const { app } = require('../src/index');
+const { calculateOffer } = require('../src/offer');
 const { createDemoProofPng } = require('../scripts/demo-proof');
 
 const proofStoragePath = path.join(__dirname, '..', 'uploads', 'proofs');
@@ -63,6 +64,7 @@ test('API end-to-end avec MySQL', {
     const [existingSupplierDeliveryQrTable] = await connection.query("SHOW TABLES LIKE 'supplier_delivery_qrs'");
     const [existingNotificationsTable] = await connection.query("SHOW TABLES LIKE 'notifications'");
     const [existingBuyerAiReviewsTable] = await connection.query("SHOW TABLES LIKE 'buyer_ai_reviews'");
+    const [existingOrderOffersTable] = await connection.query("SHOW TABLES LIKE 'order_offers'");
     const [existingOrderDocumentHashColumn] = await connection.query("SHOW COLUMNS FROM orders LIKE 'order_document_sha256'");
     const [existingOrderDocumentExtractedColumn] = await connection.query("SHOW COLUMNS FROM orders LIKE 'order_document_extracted'");
     const [existingLotDecisionTypeColumn] = await connection.query("SHOW COLUMNS FROM order_production_lots LIKE 'decision_type'");
@@ -78,19 +80,20 @@ test('API end-to-end avec MySQL', {
         && existingVisionCacheTable.length && existingScoreProfilesTable.length
         && existingShopLinksTable.length && existingSupplierDeliveryQrTable.length
         && existingNotificationsTable.length && existingBuyerAiReviewsTable.length
+        && existingOrderOffersTable.length
         && existingOrderDocumentHashColumn.length && existingOrderDocumentExtractedColumn.length
         && existingPaymentStatusColumn.length
         && existingLotDecisionTypeColumn.length
         && paymentEventTypeColumn[0]?.Type.includes('arboun_released')
         && paymentUniqueIndex.some((index) => Number(index.Non_unique) === 0),
-      'Appliquez backend/schema.sql ou les migrations 001 à 017 avant les tests.',
+      'Appliquez backend/schema.sql ou les migrations 001 à 018 avant les tests.',
     );
     await connection.query('SELECT id FROM order_proofs LIMIT 0');
     await connection.release();
   } catch (error) {
     connection.release();
     await db.end();
-    throw new Error(`MySQL est joignable, mais le schéma Arboun est absent ou incomplet. Appliquez backend/schema.sql ou les migrations 001 à 017. Détail : ${error.code || error.message}`);
+    throw new Error(`MySQL est joignable, mais le schéma Arboun est absent ou incomplet. Appliquez backend/schema.sql ou les migrations 001 à 018. Détail : ${error.code || error.message}`);
   }
 
   try {
@@ -589,10 +592,36 @@ test('API end-to-end avec MySQL', {
         [integrationBuyerName],
       );
       const [bayaRows] = await db.query('SELECT id FROM orders WHERE reference = ?', [bayaReference]);
-      for (let lotNumber = 1; lotNumber <= 4; lotNumber += 1) {
+      const bayaOffer = calculateOffer({
+        orderAmount: '4500.000',
+        materialsCost: '3000.000',
+        orderQuantity: 100,
+        buyerScore: 88,
+        deliveryScore: 65,
+        buyerKnown: true,
+        documentValid: true,
+      });
+      assert.equal(bayaOffer.eligible, true);
+      await db.query(
+        'INSERT INTO order_offers (order_id, version, offer_json) VALUES (?, 1, ?)',
+        [bayaRows[0].id, JSON.stringify(bayaOffer)],
+      );
+      for (const lot of bayaOffer.montants_par_lot) {
         await db.query(
-          'INSERT INTO order_production_lots (order_id, lot_number, quantity, payout_amount) VALUES (?, ?, 25, 150)',
-          [bayaRows[0].id, lotNumber],
+          `INSERT INTO order_production_lots
+            (order_id, lot_number, quantity, payout_amount, materials_amount, materials_at_approval,
+             materials_at_mid_lot, materials_released_on_validation)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+          [
+            bayaRows[0].id,
+            lot.lot,
+            lot.quantite,
+            lot.remuneration_a_validation,
+            lot.matieres_totales,
+            lot.matieres_a_approbation,
+            lot.matieres_a_mi_lot,
+            lot.matieres_liberees_a_validation,
+          ],
         );
       }
 
@@ -725,6 +754,12 @@ test('API end-to-end avec MySQL', {
       assert.equal(confirmedShop.deposit, 450);
       assert.equal(confirmedShop.materialsReleased, false);
       assert.equal(confirmedShop.stage, 0);
+      const [paymentsAfterArboun] = await db.query(
+        `SELECT COUNT(*) AS count FROM simulated_payments
+         WHERE order_id = ? AND event_type IN ('materials_supplier', 'production_lot')`,
+        [bayaRows[0].id],
+      );
+      assert.equal(Number(paymentsAfterArboun[0].count), 0);
       const arbounNotificationsResponse = await request('/api/notifications', { token: tokens.entrepreneur });
       assert.ok((await arbounNotificationsResponse.json()).notifications.some(
         (notification) => notification.title === 'Arboun confirmé'
@@ -757,6 +792,12 @@ test('API end-to-end avec MySQL', {
         body: JSON.stringify({}),
       });
       assert.equal(repeatedOfferAcceptance.status, 200);
+      const [paymentsAfterOfferAcceptance] = await db.query(
+        `SELECT COUNT(*) AS count FROM simulated_payments
+         WHERE order_id = ? AND event_type IN ('materials_supplier', 'production_lot')`,
+        [bayaRows[0].id],
+      );
+      assert.equal(Number(paymentsAfterOfferAcceptance[0].count), 0);
       const acceptedOrders = await request('/api/orders', { token: tokens.entrepreneur });
       assert.equal((await acceptedOrders.json()).orders.find((item) => item.id === bayaReference).fundedExposure, 0);
       assert.equal((await uploadLotPhoto()).status, 409);
@@ -770,7 +811,7 @@ test('API end-to-end avec MySQL', {
       assert.equal((await dossierApproval.json()).materialsReleased, true);
       const financeApprovalNotifications = await request('/api/notifications', { token: tokens.entrepreneur });
       assert.ok((await financeApprovalNotifications.json()).notifications.some(
-        (notification) => notification.title === 'Dossier Baya approuvé'
+        (notification) =>         notification.title === 'Dossier approuvé'
           && notification.orderReference === bayaReference,
       ));
       const repeatedDossierApproval = await request(`/api/review/baya-orders/${bayaReference}/approve`, {
@@ -1043,7 +1084,7 @@ test('API end-to-end avec MySQL', {
       assert.deepEqual(preReceiptDossier.lastPayment, {
         eventType: 'production_lot',
         amount: 150,
-        counterparty: 'Baya',
+        counterparty: 'Entrepreneur',
         lotNumber: 4,
       });
 
@@ -1056,10 +1097,42 @@ test('API end-to-end avec MySQL', {
       assert.equal(receiptPurpose, 'receipt');
       assert.notEqual(receiptToken, shopToken);
       const receiptRoute = `/api/public/shop/${receiptToken}`;
+      const completedBeforeReceipt = (await (await request('/api/orders', { token: tokens.entrepreneur })).json())
+        .orders.filter((item) => item.status === 'completed');
+      assert.equal(completedBeforeReceipt.length, 0);
       assert.equal((await request(`${publicRoute}/confirm-receipt`, { method: 'POST' })).status, 404);
       const receiptLinkShop = (await (await request(receiptRoute)).json()).shop;
       assert.equal(receiptLinkShop.linkPurpose, 'receipt');
       assert.equal(receiptLinkShop.linkUsed, false);
+
+      const openDisputeResponse = await request(`/api/orders/${bayaReference}/disputes`, {
+        token: tokens.entrepreneur,
+        method: 'POST',
+        body: JSON.stringify({
+          reason: 'qualite',
+          description: 'Un problème de qualité doit être examiné avant le règlement final.',
+        }),
+      });
+      assert.equal(openDisputeResponse.status, 201);
+      const { dispute } = await openDisputeResponse.json();
+      const humanReview = (await (await request('/api/review/baya-orders', { token: tokens.finance })).json())
+        .orders.find((item) => item.reference === bayaReference);
+      assert.equal(humanReview.reviewState, 'en revue humaine');
+      const blockedReceipt = await request(`${receiptRoute}/confirm-receipt`, { method: 'POST' });
+      assert.equal(blockedReceipt.status, 409);
+      assert.match((await blockedReceipt.json()).error, /litige.*ouvert/i);
+      const [paymentsBeforeDisputeClose] = await db.query(
+        `SELECT COUNT(*) AS count FROM simulated_payments
+         WHERE order_id = ? AND event_type = 'final_balance'`,
+        [bayaRows[0].id],
+      );
+      assert.equal(Number(paymentsBeforeDisputeClose[0].count), 0);
+      const closeDispute = await request(`/api/disputes/${dispute.id}/resolve`, {
+        token: tokens.finance,
+        method: 'POST',
+        body: JSON.stringify({ status: 'resolu', resolution: 'Le dossier a été examiné et le règlement peut reprendre.' }),
+      });
+      assert.equal(closeDispute.status, 200);
 
       const receiptConfirmation = await request(`${receiptRoute}/confirm-receipt`, { method: 'POST' });
       assert.equal(receiptConfirmation.status, 200);
@@ -1131,6 +1204,134 @@ test('API end-to-end avec MySQL', {
       assert.equal(proofLots.length, 5);
       assert.equal(proofLots.every((proof) => Number(proof.stage) === 1), true);
       assert.deepEqual(proofLots.map((proof) => Number(proof.lot_number)), [1, 1, 2, 3, 4]);
+    });
+
+    await t.test('T06 libère la deuxième tranche uniquement après une preuve de mi-lot approuvée', async () => {
+      const [ownerRows] = await db.query('SELECT id FROM users WHERE email = ?', [entrepreneurEmail]);
+      const reference = `ARB-T06-${randomUUID().slice(0, 12)}`;
+      const offer = calculateOffer({
+        orderAmount: '4500.000',
+        materialsCost: '3000.000',
+        orderQuantity: 100,
+        buyerScore: 88,
+        deliveryScore: 60,
+        buyerKnown: true,
+        documentValid: true,
+      });
+      assert.equal(offer.eligible, true);
+      assert.equal(offer.montants_par_lot[0].matieres_a_approbation, '375.000');
+      assert.equal(offer.montants_par_lot[0].matieres_a_mi_lot, '375.000');
+      const [orderResult] = await db.query(
+        `INSERT INTO orders
+          (reference, user_id, title, item_type, expected_quantity, supplier, amount, deposit, delivery_date,
+           buyer_name, materials_cost, financing_cost, seller_net_amount)
+         VALUES (?, ?, 'Paniers de test T06', 'Paniers', 100, 'Fournisseur T06', 4500, 0,
+           '2027-01-20', ?, 3000, ?, ?)`,
+        [reference, ownerRows[0].id, integrationBuyerName, offer.cout_financement, offer.net_artisane],
+      );
+      await db.query(
+        'INSERT INTO order_offers (order_id, version, offer_json) VALUES (?, 1, ?)',
+        [orderResult.insertId, JSON.stringify(offer)],
+      );
+      const linkResponse = await request(`/api/orders/${reference}/shop-link`, {
+        token: tokens.entrepreneur,
+        method: 'POST',
+      });
+      assert.equal(linkResponse.status, 200);
+      const { token: shopToken } = await linkResponse.json();
+      assert.equal((await request(`/api/public/shop/${shopToken}/confirm-arboun`, { method: 'POST' })).status, 200);
+      const acceptance = await request(`/api/orders/${reference}/accept-offer`, {
+        token: tokens.entrepreneur,
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      assert.equal(acceptance.status, 200);
+      const approval = await request(`/api/review/baya-orders/${reference}/approve`, {
+        token: tokens.finance,
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      assert.equal(approval.status, 200);
+
+      const upload = async (proofType) => {
+        const formData = new FormData();
+        formData.append('proof', new Blob([Buffer.concat([createDemoProofPng(), Buffer.from(`T06-${proofType}-${suffix}`)])], { type: 'image/png' }), 'preuve-t06.png');
+        formData.append('proofType', proofType);
+        return request(`/api/orders/${reference}/proofs`, {
+          token: tokens.entrepreneur,
+          method: 'POST',
+          body: formData,
+        });
+      };
+      const midLotUpload = await upload('mid_lot');
+      assert.equal(midLotUpload.status, 201);
+      const { proof: midLotProof } = await midLotUpload.json();
+      const midLotApproval = await request(`/api/review/proofs/${midLotProof.id}/decision`, {
+        token: tokens.finance,
+        method: 'POST',
+        body: JSON.stringify({ decision: 'approved' }),
+      });
+      assert.equal(midLotApproval.status, 200);
+      const [midLotPayments] = await db.query(
+        `SELECT event_key, amount FROM simulated_payments
+         WHERE order_id = ? AND event_type = 'materials_supplier' ORDER BY id`,
+        [orderResult.insertId],
+      );
+      assert.deepEqual(midLotPayments.map((payment) => Number(payment.amount)), [375, 375]);
+      assert.equal((await upload('mid_lot')).status, 409);
+
+      const endUpload = await upload('end');
+      assert.equal(endUpload.status, 201);
+      const { proof: endProof } = await endUpload.json();
+      const endApproval = await request(`/api/review/proofs/${endProof.id}/decision`, {
+        token: tokens.finance,
+        method: 'POST',
+        body: JSON.stringify({ decision: 'approved' }),
+      });
+      assert.equal(endApproval.status, 200);
+      const [lotTwoMaterials] = await db.query(
+        `SELECT amount FROM simulated_payments
+         WHERE order_id = ? AND event_key = 'materials-lot-2'`,
+        [orderResult.insertId],
+      );
+      assert.equal(Number(lotTwoMaterials[0].amount), 375);
+    });
+
+    await t.test('T07 refuse toute acceptation dont le besoin dépasse le plafond calculé', async () => {
+      const [ownerRows] = await db.query('SELECT id FROM users WHERE email = ?', [entrepreneurEmail]);
+      const reference = `ARB-T07-${randomUUID().slice(0, 12)}`;
+      const offer = calculateOffer({
+        orderAmount: '4500.000',
+        materialsCost: '3000.000',
+        orderQuantity: 100,
+        buyerScore: 60,
+        deliveryScore: 65,
+        buyerKnown: true,
+        documentValid: true,
+      });
+      assert.equal(offer.eligible, false);
+      const [orderResult] = await db.query(
+        `INSERT INTO orders
+          (reference, user_id, title, item_type, expected_quantity, supplier, amount, deposit, delivery_date)
+         VALUES (?, ?, 'Commande au-dessus du plafond', 'Sacs', 100, 'Fournisseur T07', 4500, 0, '2027-01-20')`,
+        [reference, ownerRows[0].id],
+      );
+      await db.query(
+        'INSERT INTO order_offers (order_id, version, offer_json) VALUES (?, 1, ?)',
+        [orderResult.insertId, JSON.stringify(offer)],
+      );
+      const response = await request(`/api/orders/${reference}/accept-offer`, {
+        token: tokens.entrepreneur,
+        method: 'POST',
+        body: JSON.stringify({}),
+      });
+      assert.equal(response.status, 409);
+      assert.match((await response.json()).error, /plafond/i);
+      const [payments] = await db.query(
+        'SELECT COUNT(*) AS count FROM simulated_payments WHERE order_id = ?',
+        [orderResult.insertId],
+      );
+      assert.equal(Number(payments[0].count), 0);
     });
   } finally {
     app.locals.analyzeProductionPhoto = originalVisionAnalyzer;

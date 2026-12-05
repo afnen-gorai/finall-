@@ -105,6 +105,10 @@ async function resetBayaDemoOrder(connection, orderId) {
     [orderId],
   );
   await connection.query(
+    'UPDATE order_offers SET accepted_at = NULL WHERE order_id = ?',
+    [orderId],
+  );
+  await connection.query(
     `UPDATE orders SET deposit = 0, stage = 0, status = 'review',
       buyer_arboun_confirmed_at = NULL, offer_accepted_at = NULL, finance_approved_at = NULL,
       materials_released_at = NULL, receipt_confirmed_at = NULL, final_balance_paid_at = NULL,

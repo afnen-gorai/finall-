@@ -29,8 +29,8 @@ CREATE TABLE IF NOT EXISTS orders (
   item_type VARCHAR(160) NOT NULL,
   expected_quantity INT UNSIGNED NOT NULL,
   supplier VARCHAR(160) NOT NULL,
-  amount BIGINT UNSIGNED NOT NULL,
-  deposit BIGINT UNSIGNED NOT NULL,
+  amount DECIMAL(15, 3) UNSIGNED NOT NULL,
+  deposit DECIMAL(15, 3) UNSIGNED NOT NULL,
   delivery_date DATE NOT NULL,
   stage TINYINT UNSIGNED NOT NULL DEFAULT 0,
   status ENUM('review', 'in_progress', 'completed') NOT NULL DEFAULT 'review',
@@ -38,6 +38,7 @@ CREATE TABLE IF NOT EXISTS orders (
   buyer_name VARCHAR(160) NULL,
   buyer_tax_id VARCHAR(64) NULL,
   unit_price DECIMAL(15, 3) NULL,
+  materials_cost DECIMAL(15, 3) UNSIGNED NULL,
   order_date DATE NULL,
   order_document_sha256 CHAR(64) NULL,
   order_document_extracted JSON NULL,
@@ -49,8 +50,8 @@ CREATE TABLE IF NOT EXISTS orders (
   materials_released_at TIMESTAMP NULL,
   receipt_confirmed_at TIMESTAMP NULL,
   final_balance_paid_at TIMESTAMP NULL,
-  financing_cost BIGINT UNSIGNED NOT NULL DEFAULT 0,
-  seller_net_amount BIGINT UNSIGNED NOT NULL DEFAULT 0,
+  financing_cost DECIMAL(15, 3) UNSIGNED NOT NULL DEFAULT 0,
+  seller_net_amount DECIMAL(15, 3) UNSIGNED NOT NULL DEFAULT 0,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
   CONSTRAINT fk_orders_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
@@ -58,6 +59,18 @@ CREATE TABLE IF NOT EXISTS orders (
   CONSTRAINT chk_orders_stage CHECK (stage <= 3),
   INDEX idx_orders_user_created (user_id, created_at),
   INDEX idx_orders_document_hash (order_document_sha256)
+);
+
+CREATE TABLE IF NOT EXISTS order_offers (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  order_id INT NOT NULL,
+  version SMALLINT UNSIGNED NOT NULL,
+  offer_json JSON NOT NULL,
+  accepted_at TIMESTAMP NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_order_offers_order FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE,
+  UNIQUE KEY uq_order_offers_order_version (order_id, version),
+  INDEX idx_order_offers_accepted (order_id, accepted_at)
 );
 
 CREATE TABLE IF NOT EXISTS buyer_ai_reviews (
@@ -97,18 +110,21 @@ CREATE TABLE IF NOT EXISTS buyer_score_profiles (
 CREATE TABLE IF NOT EXISTS order_production_lots (
   id INT AUTO_INCREMENT PRIMARY KEY,
   order_id INT NOT NULL,
-  lot_number TINYINT UNSIGNED NOT NULL,
+  lot_number SMALLINT UNSIGNED NOT NULL,
   quantity INT UNSIGNED NOT NULL,
-  payout_amount BIGINT UNSIGNED NOT NULL,
+  payout_amount DECIMAL(15, 3) UNSIGNED NOT NULL,
+  materials_amount DECIMAL(15, 3) UNSIGNED NOT NULL DEFAULT 0,
+  materials_at_approval DECIMAL(15, 3) UNSIGNED NOT NULL DEFAULT 0,
+  materials_at_mid_lot DECIMAL(15, 3) UNSIGNED NOT NULL DEFAULT 0,
+  materials_released_on_validation DECIMAL(15, 3) UNSIGNED NOT NULL DEFAULT 0,
   status ENUM('awaiting_proof', 'pending_review', 'rejected', 'approved') NOT NULL DEFAULT 'awaiting_proof',
   decision_type ENUM('finance_review', 'demo_advance') NULL,
   approved_at TIMESTAMP NULL,
   paid_at TIMESTAMP NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_production_lots_order FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE,
-  CONSTRAINT chk_production_lots_number CHECK (lot_number BETWEEN 1 AND 4),
-  CONSTRAINT chk_production_lots_quantity CHECK (quantity = 25),
-  CONSTRAINT chk_production_lots_payout CHECK (payout_amount = 150),
+  CONSTRAINT chk_production_lots_number CHECK (lot_number > 0),
+  CONSTRAINT chk_production_lots_quantity CHECK (quantity > 0),
   UNIQUE KEY uq_production_lots_order_number (order_id, lot_number)
 );
 
@@ -119,7 +135,7 @@ CREATE TABLE IF NOT EXISTS simulated_payments (
   event_key VARCHAR(64) NOT NULL,
   event_type ENUM('arboun_locked', 'materials_supplier', 'production_lot', 'final_balance', 'financing_cost', 'arboun_released') NOT NULL,
   status ENUM('confirmed', 'held', 'released') NOT NULL DEFAULT 'confirmed',
-  amount BIGINT UNSIGNED NOT NULL,
+  amount DECIMAL(15, 3) UNSIGNED NOT NULL,
   counterparty VARCHAR(160) NOT NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
   CONSTRAINT fk_simulated_payments_order FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE,
@@ -143,6 +159,7 @@ CREATE TABLE IF NOT EXISTS order_proofs (
   order_id INT NOT NULL,
   production_lot_id INT NULL,
   stage TINYINT UNSIGNED NOT NULL,
+  proof_type ENUM('end', 'mid_lot') NOT NULL DEFAULT 'end',
   original_filename VARCHAR(255) NOT NULL,
   stored_filename VARCHAR(48) NOT NULL UNIQUE,
   mime_type ENUM('image/jpeg', 'image/png', 'image/webp') NOT NULL,

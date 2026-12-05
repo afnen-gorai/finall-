@@ -10,6 +10,7 @@ const multer = require('multer');
 const db = require('./db');
 const { buildReviewAssistance } = require('../../ai/review-assistant');
 const { analyzeDossier } = require('./scores');
+const { calculateOffer, money: formatOfferMoney, toMillimes } = require('./offer');
 const { buildFinancePortfolio, buildTransactionHistory, buildWallet } = require('./wallet');
 const { createLlmService } = require('./llm');
 const { createRetriever } = require('./rag');
@@ -100,6 +101,16 @@ async function notifyRole(connection, role, notification) {
   );
 }
 
+async function hasOpenDispute(connection, orderId) {
+  const [rows] = await connection.query(
+    `SELECT id FROM order_disputes
+     WHERE order_id = ? AND status = 'ouvert'
+     LIMIT 1 FOR UPDATE`,
+    [orderId],
+  );
+  return rows.length > 0;
+}
+
 async function loadDossierAnalysis(order) {
   const [profiles] = await db.query(
     `SELECT shop_age_years, honored_orders, average_payment_delay_days, late_orders
@@ -149,6 +160,89 @@ async function loadDossierAnalysis(order) {
   return analyzeDossier(order, buyerFeatures, deliveryFeatures);
 }
 
+function parseStoredOffer(value) {
+  if (!value) return null;
+  return typeof value === 'string' ? JSON.parse(value) : value;
+}
+
+async function loadLatestOffer(connection, orderId, { forUpdate = false } = {}) {
+  const [rows] = await connection.query(
+    `SELECT id, version, offer_json, accepted_at
+     FROM order_offers WHERE order_id = ?
+     ORDER BY version DESC LIMIT 1${forUpdate ? ' FOR UPDATE' : ''}`,
+    [orderId],
+  );
+  if (!rows[0]) return null;
+  return {
+    id: Number(rows[0].id),
+    version: Number(rows[0].version),
+    offer: parseStoredOffer(rows[0].offer_json),
+    acceptedAt: rows[0].accepted_at,
+  };
+}
+
+async function calculateOrderOffer(order) {
+  const analysis = await loadDossierAnalysis(order);
+  const deliveryFeatures = analysis.delivery.features;
+  const deliveryCount = Number(deliveryFeatures?.nb_commandes_livrees || 0);
+  const onTimeCount = Number(deliveryFeatures?.nb_livraisons_a_temps || 0);
+  const amountRatio = Number(deliveryFeatures?.montant_commande_vs_historique || 0);
+  const document = typeof order.order_document_extracted === 'string'
+    ? JSON.parse(order.order_document_extracted)
+    : order.order_document_extracted;
+  const offer = calculateOffer({
+    orderAmount: String(order.amount),
+    materialsCost: String(order.materials_cost),
+    orderQuantity: Number(order.expected_quantity),
+    buyerScore: analysis.buyer.score,
+    deliveryScore: Number(analysis.delivery.score),
+    deliveriesOnTime: onTimeCount,
+    artisanCompletedDeliveries: deliveryCount,
+    artisanOnTimeDeliveries: onTimeCount,
+    artisanNegativeSignal: Number(deliveryFeatures?.incident_declare || 0) > 0,
+    buyerKnown: analysis.buyer.status === 'scored',
+    comparableAmountHonored: deliveryCount >= 1 && amountRatio >= 0.8 && amountRatio <= 1.2,
+    documentValid: Boolean(order.order_document_sha256 && document),
+  });
+  return {
+    ...offer,
+    inputs: {
+      montant_commande: String(order.amount),
+      cout_matieres: String(order.materials_cost),
+      quantite: Number(order.expected_quantity),
+      score_acheteur: analysis.buyer.score,
+      score_effectif: Number(analysis.delivery.score),
+      livraisons_honorees: deliveryCount,
+      livraisons_a_temps: onTimeCount,
+      montant_comparable_honore: deliveryCount >= 1 && amountRatio >= 0.8 && amountRatio <= 1.2,
+      document_valide: Boolean(order.order_document_sha256 && document),
+    },
+  };
+}
+
+async function saveOfferVersion(connection, order) {
+  const latest = await loadLatestOffer(connection, order.id, { forUpdate: true });
+  if (latest?.acceptedAt) {
+    throw new Error('Une offre acceptée est figée ; toute révision doit attendre une nouvelle commande.');
+  }
+  const offer = await calculateOrderOffer(order);
+  const version = (latest?.version || 0) + 1;
+  await connection.query(
+    'INSERT INTO order_offers (order_id, version, offer_json) VALUES (?, ?, ?)',
+    [order.id, version, JSON.stringify(offer)],
+  );
+  await connection.query(
+    `UPDATE orders SET financing_cost = ?, seller_net_amount = ?, finance_approved_at = NULL
+     WHERE id = ?`,
+    [
+      offer.eligible ? offer.cout_financement : '0.000',
+      offer.eligible ? offer.net_artisane : '0.000',
+      order.id,
+    ],
+  );
+  return { version, offer };
+}
+
 const parseOrder = (body) => {
   const title = typeof body.title === 'string' ? body.title.trim() : '';
   const itemType = typeof body.itemType === 'string' ? body.itemType.trim() : '';
@@ -161,6 +255,9 @@ const parseOrder = (body) => {
   const unitPrice = body.unitPrice === undefined || body.unitPrice === null || body.unitPrice === ''
     ? null
     : Number(body.unitPrice);
+  const materialsCost = body.materialsCost === undefined || body.materialsCost === null || body.materialsCost === ''
+    ? null
+    : String(body.materialsCost).trim();
   const orderDate = typeof body.orderDate === 'string' && body.orderDate ? body.orderDate : null;
   const paymentTermDays = body.paymentTermDays === undefined || body.paymentTermDays === null || body.paymentTermDays === ''
     ? null
@@ -186,6 +283,12 @@ const parseOrder = (body) => {
   if (unitPrice !== null) {
     if (!Number.isFinite(unitPrice) || unitPrice <= 0 || Math.round(unitPrice * 1000) / 1000 !== unitPrice) {
       return 'Le prix unitaire doit être un nombre positif avec au plus trois décimales.';
+    }
+    if (materialsCost !== null && !/^\d{1,12}(?:\.\d{1,3})?$/.test(materialsCost)) {
+      return 'Le coût des matières doit être un montant positif avec au plus trois décimales.';
+    }
+    if (materialsCost !== null && Number(materialsCost) <= 0) {
+      return 'Le coût des matières doit être supérieur à zéro.';
     }
     if (Math.abs(unitPrice * expectedQuantity - amount) > 0.000001) {
       return 'Le montant doit être égal à la quantité multipliée par le prix unitaire.';
@@ -221,6 +324,7 @@ const parseOrder = (body) => {
     buyerName,
     buyerTaxId,
     unitPrice,
+    materialsCost,
     orderDate,
     paymentTermDays,
     deliveryDate,
@@ -273,6 +377,13 @@ const serializeOrder = (row) => {
     stage: Number(row.stage),
     status: row.status,
     fundingModel: row.funding_model || 'standard',
+    materialsCost: row.materials_cost === null || row.materials_cost === undefined
+      ? null
+      : Number(row.materials_cost),
+    offer: parseStoredOffer(row.latest_offer_json),
+    offerVersion: row.latest_offer_version === null || row.latest_offer_version === undefined
+      ? null
+      : Number(row.latest_offer_version),
     buyerArbounConfirmed: Boolean(row.buyer_arboun_confirmed_at),
     offerAccepted: Boolean(row.offer_accepted_at),
     financeApproved: Boolean(row.finance_approved_at),
@@ -292,6 +403,9 @@ const serializeOrder = (row) => {
       lotNumber: Number(lot.lot_number),
       quantity: Number(lot.quantity),
       payoutAmount: Number(lot.payout_amount),
+      materialsAmount: Number(lot.materials_amount || 0),
+      materialsAtApproval: Number(lot.materials_at_approval || 0),
+      materialsAtMidLot: Number(lot.materials_at_mid_lot || 0),
       status: lot.status,
       decisionType: lot.decision_type,
       materialsReleased: Boolean(lot.materials_released),
@@ -302,6 +416,7 @@ const serializeOrder = (row) => {
       name: row.proof_filename,
       status: row.proof_status,
       stage: Number(row.proof_stage),
+      proofType: row.proof_type || 'end',
       productionLotNumber: row.proof_lot_number === null || row.proof_lot_number === undefined
         ? null
         : Number(row.proof_lot_number),
@@ -318,13 +433,15 @@ async function loadPublicShop(token) {
   const [orders] = await db.query(
     `SELECT o.id, o.reference, o.buyer_name, o.title, o.item_type, o.expected_quantity, o.amount, o.deposit,
       o.delivery_date, o.payment_term_days, o.stage, o.status, o.buyer_arboun_confirmed_at,
-      o.materials_released_at, o.receipt_confirmed_at, l.purpose AS link_purpose,
+      o.materials_released_at, o.receipt_confirmed_at, offer.offer_json, l.purpose AS link_purpose,
       l.used_at AS link_used_at,
       DATE_FORMAT(l.expires_at, '%Y-%m-%dT%H:%i:%s.%fZ') AS link_expires_at
      FROM shop_confirmation_links l
      JOIN orders o ON o.id = l.order_id
+     LEFT JOIN order_offers offer ON offer.order_id = o.id
+       AND offer.version = (SELECT MAX(current_offer.version) FROM order_offers current_offer WHERE current_offer.order_id = o.id)
      WHERE l.token_hash = ? AND l.revoked_at IS NULL AND l.expires_at > UTC_TIMESTAMP()
-       AND o.funding_model = 'baya_demo'`,
+       AND EXISTS (SELECT 1 FROM order_offers offer WHERE offer.order_id = o.id)`,
     [hashShopToken(token)],
   );
   if (!orders[0]) return null;
@@ -334,6 +451,7 @@ async function loadPublicShop(token) {
     [orders[0].id],
   );
   const order = orders[0];
+  const offer = parseStoredOffer(order.offer_json);
   const approvedLotCount = lots.filter((lot) => lot.status === 'approved').length;
   const date = order.delivery_date;
   return {
@@ -344,7 +462,7 @@ async function loadPublicShop(token) {
     expectedQuantity: Number(order.expected_quantity),
     amount: Number(order.amount),
     deposit: Number(order.deposit),
-    remainingAmount: Number(order.amount) - 450,
+    remainingAmount: Number(order.amount) - Number(offer?.arboun ?? order.deposit),
     paymentTermDays: order.payment_term_days === null ? 45 : Number(order.payment_term_days),
     deliveryDate: typeof date === 'string'
       ? date.slice(0, 10)
@@ -354,16 +472,24 @@ async function loadPublicShop(token) {
     buyerArbounConfirmed: Boolean(order.buyer_arboun_confirmed_at),
     materialsReleased: Boolean(order.materials_released_at),
     receiptConfirmed: Boolean(order.receipt_confirmed_at),
+    offer,
     linkPurpose: order.link_purpose,
     linkUsed: Boolean(order.link_used_at),
     linkExpiresAt: order.link_expires_at,
     approvedLotCount,
-    productionLots: lots.map((lot) => ({
-      lotNumber: Number(lot.lot_number),
-      quantity: Number(lot.quantity),
-      status: lot.status,
-      decisionType: lot.decision_type,
-    })),
+    productionLots: lots.length
+      ? lots.map((lot) => ({
+        lotNumber: Number(lot.lot_number),
+        quantity: Number(lot.quantity),
+        status: lot.status,
+        decisionType: lot.decision_type,
+      }))
+      : (offer?.montants_par_lot ?? []).map((lot) => ({
+        lotNumber: lot.lot,
+        quantity: lot.quantite,
+        status: 'awaiting',
+        decisionType: null,
+      })),
   };
 }
 
@@ -378,7 +504,9 @@ async function lockPublicShopOrder(connection, token, purpose) {
   const [orders] = await connection.query(
     `SELECT id, user_id, reference, title, buyer_name, amount, deposit, stage, status, buyer_arboun_confirmed_at,
       offer_accepted_at, finance_approved_at, materials_released_at, receipt_confirmed_at
-     FROM orders WHERE id = ? AND funding_model = 'baya_demo' FOR UPDATE`,
+     FROM orders WHERE id = ?
+       AND EXISTS (SELECT 1 FROM order_offers offer WHERE offer.order_id = orders.id)
+     FOR UPDATE`,
     [link.order_id],
   );
   if (!orders[0]) return null;
@@ -401,6 +529,8 @@ async function lockPublicShopOrder(connection, token, purpose) {
 async function loadPublicSupplierDelivery(token) {
   const [rows] = await db.query(
     `SELECT o.reference, o.title, o.supplier, p.counterparty, p.amount, lot.lot_number, lot.quantity,
+      (SELECT JSON_UNQUOTE(JSON_EXTRACT(offer.offer_json, '$.nb_lots'))
+       FROM order_offers offer WHERE offer.order_id = o.id ORDER BY offer.version DESC LIMIT 1) AS total_lots,
       q.confirmed_at,
       DATE_FORMAT(q.expires_at, '%Y-%m-%dT%H:%i:%s.%fZ') AS expires_at
      FROM supplier_delivery_qrs q
@@ -408,7 +538,9 @@ async function loadPublicSupplierDelivery(token) {
      JOIN orders o ON o.id = p.order_id
      JOIN order_production_lots lot ON lot.id = p.production_lot_id
      WHERE q.token_hash = ? AND q.revoked_at IS NULL AND q.expires_at > UTC_TIMESTAMP()
-       AND p.event_type = 'materials_supplier' AND o.funding_model = 'baya_demo'`,
+       AND p.event_type = 'materials_supplier'
+       AND EXISTS (SELECT 1 FROM order_offers offer
+                   WHERE offer.order_id = o.id AND offer.accepted_at IS NOT NULL)`,
     [hashShopToken(token)],
   );
   const delivery = rows[0];
@@ -418,6 +550,7 @@ async function loadPublicSupplierDelivery(token) {
     orderTitle: delivery.title,
     supplier: delivery.supplier || delivery.counterparty,
     lotNumber: Number(delivery.lot_number),
+    totalLotCount: Number(delivery.total_lots),
     quantity: Number(delivery.quantity),
     amount: Number(delivery.amount),
     confirmed: Boolean(delivery.confirmed_at),
@@ -439,7 +572,9 @@ async function lockPublicSupplierDelivery(connection, token) {
 
   const [orders] = await connection.query(
     `SELECT id, user_id, reference, title FROM orders
-     WHERE id = ? AND funding_model = 'baya_demo' FOR UPDATE`,
+     WHERE id = ? AND EXISTS (SELECT 1 FROM order_offers offer
+                              WHERE offer.order_id = orders.id AND offer.accepted_at IS NOT NULL)
+     FOR UPDATE`,
     [link.order_id],
   );
   if (!orders[0]) return null;
@@ -480,9 +615,9 @@ async function recordSimulatedPayment(connection, orderId, eventKey, eventType, 
   );
 }
 
-async function releaseInitialBayaMaterials(connection, orderId) {
+async function releaseInitialOfferMaterials(connection, orderId) {
   const [orders] = await connection.query(
-    `SELECT id, status, stage, buyer_arboun_confirmed_at, offer_accepted_at, finance_approved_at,
+    `SELECT id, supplier, status, stage, buyer_arboun_confirmed_at, offer_accepted_at, finance_approved_at,
       materials_released_at, receipt_confirmed_at
      FROM orders WHERE id = ? FOR UPDATE`,
     [orderId],
@@ -498,13 +633,16 @@ async function releaseInitialBayaMaterials(connection, orderId) {
   ) {
     return false;
   }
+  if (await hasOpenDispute(connection, order.id)) return false;
 
+  const acceptedOffer = await loadLatestOffer(connection, order.id, { forUpdate: true });
+  if (!acceptedOffer?.acceptedAt || acceptedOffer.offer.eligible !== true) return false;
   const [lots] = await connection.query(
-    `SELECT id, lot_number FROM order_production_lots
+    `SELECT id, lot_number, materials_at_approval FROM order_production_lots
      WHERE order_id = ? AND lot_number = 1 FOR UPDATE`,
     [order.id],
   );
-  if (!lots[0]) throw new Error('Le lot 1 est absent de la commande Baya.');
+  if (!lots[0]) throw new Error('Le lot 1 est absent de la commande financée.');
 
   if (!order.materials_released_at) {
     await connection.query(
@@ -513,15 +651,18 @@ async function releaseInitialBayaMaterials(connection, orderId) {
       [order.id],
     );
   }
-  await recordSimulatedPayment(
-    connection,
-    order.id,
-    'materials-lot-1',
-    'materials_supplier',
-    750,
-    'Fournisseur d’alfa',
-    lots[0].id,
-  );
+  const amount = String(lots[0].materials_at_approval);
+  if (Number(amount) > 0) {
+    await recordSimulatedPayment(
+      connection,
+      order.id,
+      'materials-lot-1',
+      'materials_supplier',
+      amount,
+      order.supplier,
+      lots[0].id,
+    );
+  }
   return true;
 }
 
@@ -772,6 +913,23 @@ app.get('/api/admin/audit', requireAuth, requireRole('admin'), asyncRoute(create
 const disputes = createDisputeHandlers({
   db,
   audit,
+  onClose: async ({ order }) => {
+    const connection = await db.getConnection();
+    try {
+      await connection.beginTransaction();
+      const [orders] = await connection.query(
+        'SELECT id FROM orders WHERE reference = ? FOR UPDATE',
+        [order.reference],
+      );
+      if (orders[0]) await releaseInitialOfferMaterials(connection, orders[0].id);
+      await connection.commit();
+    } catch (error) {
+      await connection.rollback();
+      throw error;
+    } finally {
+      connection.release();
+    }
+  },
   notify: async ({ dispute, order, openedByRole, closed }) => {
     if (closed) {
       await insertNotification(db, order.user_id, {
@@ -887,6 +1045,7 @@ app.get('/api/orders', requireAuth, asyncRoute(async (req, res) => {
   const [rows] = await db.query(
     `SELECT o.id AS order_id, o.reference, o.title, o.item_type, o.expected_quantity, o.supplier, o.amount, o.deposit, o.delivery_date, o.stage, o.status, o.created_at,
       o.funding_model, o.buyer_name, o.buyer_tax_id, o.unit_price, o.order_date, o.payment_term_days, o.delivered_at,
+      o.materials_cost, oo.offer_json AS latest_offer_json, oo.version AS latest_offer_version,
       o.buyer_arboun_confirmed_at, o.offer_accepted_at, o.finance_approved_at, o.materials_released_at, o.receipt_confirmed_at,
       o.financing_cost, o.seller_net_amount,
       (SELECT COALESCE(SUM(payment.amount), 0) FROM simulated_payments payment
@@ -894,12 +1053,15 @@ app.get('/api/orders', requireAuth, asyncRoute(async (req, res) => {
       (SELECT COALESCE(SUM(payment.amount), 0) FROM simulated_payments payment
        WHERE payment.order_id = o.id AND payment.event_type = 'materials_supplier') AS materials_released_amount,
       p.id AS proof_id, p.original_filename AS proof_filename, p.status AS proof_status,
-      p.stage AS proof_stage, p.review_note AS proof_note, proof_lot.lot_number AS proof_lot_number,
+      p.stage AS proof_stage, p.proof_type AS proof_type, p.review_note AS proof_note,
+      proof_lot.lot_number AS proof_lot_number,
       (SELECT COUNT(*) FROM order_production_lots l WHERE l.order_id = o.id AND l.status = 'approved') AS approved_lot_count,
       (SELECT COUNT(*) FROM order_production_lots l WHERE l.order_id = o.id) AS total_lot_count,
       (SELECT MIN(l.lot_number) FROM order_production_lots l
        WHERE l.order_id = o.id AND l.status <> 'approved') AS current_lot_number
      FROM orders o
+     LEFT JOIN order_offers oo ON oo.order_id = o.id
+       AND oo.version = (SELECT MAX(current_offer.version) FROM order_offers current_offer WHERE current_offer.order_id = o.id)
      LEFT JOIN order_proofs p ON p.id = (
        SELECT MAX(latest.id) FROM order_proofs latest WHERE latest.order_id = o.id
      )
@@ -911,7 +1073,8 @@ app.get('/api/orders', requireAuth, asyncRoute(async (req, res) => {
   if (rows.length) {
     const references = rows.map((row) => row.reference);
     const [lots] = await db.query(
-      `SELECT o.reference, l.lot_number, l.quantity, l.payout_amount, l.status, l.decision_type,
+      `SELECT o.reference, l.lot_number, l.quantity, l.payout_amount, l.materials_amount,
+        l.materials_at_approval, l.materials_at_mid_lot, l.status, l.decision_type,
         EXISTS(SELECT 1 FROM simulated_payments payment
           WHERE payment.production_lot_id = l.id AND payment.event_type = 'materials_supplier') AS materials_released,
         EXISTS(SELECT 1 FROM simulated_payments payment
@@ -1015,6 +1178,68 @@ app.get('/api/orders/:reference/analysis', requireAuth, asyncRoute(async (req, r
   return res.json({ analysis: await loadDossierAnalysis(rows[0]) });
 }));
 
+app.get('/api/orders/:reference/offer', requireAuth, asyncRoute(async (req, res) => {
+  const [orders] = await db.query(
+    `SELECT o.id FROM orders o
+     WHERE o.reference = ? AND (o.user_id = ? OR ? = 'finance')`,
+    [req.params.reference, req.userId, req.userRole],
+  );
+  if (!orders[0]) return res.status(404).json({ error: 'Commande introuvable.' });
+  const offer = await loadLatestOffer(db, orders[0].id);
+  if (!offer) return res.status(404).json({ error: 'Aucune offre n’est enregistrée pour cette commande.' });
+  return res.json({ version: offer.version, accepted: Boolean(offer.acceptedAt), offer: offer.offer });
+}));
+
+app.post('/api/orders/:reference/analyze-offer', requireAuth, requireRole('entrepreneur'), asyncRoute(async (req, res) => {
+  const connection = await db.getConnection();
+  try {
+    await connection.beginTransaction();
+    const [orders] = await connection.query(
+      `SELECT id, user_id, amount, expected_quantity, buyer_name, materials_cost,
+        order_document_sha256, order_document_extracted
+       FROM orders WHERE reference = ? AND user_id = ? FOR UPDATE`,
+      [req.params.reference, req.userId],
+    );
+    if (!orders[0]) {
+      await connection.rollback();
+      return res.status(404).json({ error: 'Commande introuvable.' });
+    }
+    if (req.body?.materialsCost !== undefined) {
+      let materialAmount;
+      try {
+        materialAmount = formatOfferMoney(toMillimes(String(req.body.materialsCost), 'Le coût des matières'));
+      } catch (error) {
+        await connection.rollback();
+        return res.status(400).json({ error: error.message });
+      }
+      await connection.query('UPDATE orders SET materials_cost = ? WHERE id = ?', [
+        materialAmount,
+        orders[0].id,
+      ]);
+      orders[0].materials_cost = materialAmount;
+    }
+    if (orders[0].materials_cost === null) {
+      await connection.rollback();
+      return res.status(400).json({ error: 'Le coût des matières doit être renseigné avant le calcul de l’offre.' });
+    }
+    const result = await saveOfferVersion(connection, orders[0]);
+    await connection.commit();
+    await audit(req, 'offer.analyze', {
+      orderReference: req.params.reference,
+      details: { version: result.version, eligible: result.offer.eligible },
+    });
+    return res.json(result);
+  } catch (error) {
+    await connection.rollback();
+    if (error.message.startsWith('Une offre acceptée est figée')) {
+      return res.status(409).json({ error: error.message });
+    }
+    throw error;
+  } finally {
+    connection.release();
+  }
+}));
+
 app.post('/api/orders', requireAuth, requireRole('entrepreneur'), asyncRoute(async (req, res) => {
   let documentProof = null;
   if (req.body && req.body.documentProofToken !== undefined) {
@@ -1038,9 +1263,9 @@ app.post('/api/orders', requireAuth, requireRole('entrepreneur'), asyncRoute(asy
     const [result] = await connection.query(
       `INSERT INTO orders
         (reference, user_id, title, item_type, expected_quantity, supplier, amount, deposit, delivery_date,
-         buyer_name, buyer_tax_id, unit_price, order_date, payment_term_days,
+         buyer_name, buyer_tax_id, unit_price, materials_cost, order_date, payment_term_days,
          order_document_sha256, order_document_extracted)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         reference,
         req.userId,
@@ -1054,15 +1279,30 @@ app.post('/api/orders', requireAuth, requireRole('entrepreneur'), asyncRoute(asy
         order.buyerName || null,
         order.buyerTaxId || null,
         order.unitPrice,
+        order.materialsCost,
         order.orderDate,
         order.paymentTermDays,
         documentProof?.fileSha256 || null,
         documentProof ? JSON.stringify(documentProof.document) : null,
       ],
     );
+    let storedOffer = null;
+    if (order.materialsCost !== null) {
+      const { version, offer } = await saveOfferVersion(connection, {
+        id: result.insertId,
+        user_id: req.userId,
+        amount: order.amount,
+        expected_quantity: order.expectedQuantity,
+        buyer_name: order.buyerName || null,
+        materials_cost: order.materialsCost,
+        order_document_sha256: documentProof?.fileSha256 || null,
+        order_document_extracted: documentProof ? JSON.stringify(documentProof.document) : null,
+      });
+      storedOffer = { version, offer };
+    }
     const [rows] = await connection.query(
       `SELECT o.reference, o.title, o.item_type, o.expected_quantity, o.supplier, o.amount, o.deposit, o.delivery_date, o.stage, o.status, o.created_at,
-        o.funding_model, o.buyer_name, o.buyer_tax_id, o.unit_price, o.order_date, o.payment_term_days, o.delivered_at,
+        o.funding_model, o.buyer_name, o.buyer_tax_id, o.unit_price, o.materials_cost, o.order_date, o.payment_term_days, o.delivered_at,
         o.buyer_arboun_confirmed_at, o.offer_accepted_at, o.finance_approved_at, o.materials_released_at, o.receipt_confirmed_at,
         o.financing_cost, o.seller_net_amount, 0 AS approved_lot_count, 0 AS total_lot_count, NULL AS current_lot_number,
         0 AS funded_exposure,
@@ -1081,7 +1321,13 @@ app.post('/api/orders', requireAuth, requireRole('entrepreneur'), asyncRoute(asy
     await connection.commit();
     transactionStarted = false;
     await audit(req, 'order.create', { orderReference: rows[0].reference, details: { amount: Number(rows[0].amount) } });
-    return res.status(201).json({ order: serializeOrder(rows[0]) });
+    return res.status(201).json({
+      order: serializeOrder({
+        ...rows[0],
+        latest_offer_json: storedOffer ? storedOffer.offer : null,
+        latest_offer_version: storedOffer ? storedOffer.version : null,
+      }),
+    });
   } catch (error) {
     if (transactionStarted) await connection.rollback();
     throw error;
@@ -1097,36 +1343,98 @@ app.post('/api/orders/:reference/accept-offer', requireAuth, requireRole('entrep
     await connection.beginTransaction();
     transactionStarted = true;
     const [orders] = await connection.query(
-      `SELECT id, funding_model, status, offer_accepted_at, receipt_confirmed_at
+      `SELECT id, status, offer_accepted_at, receipt_confirmed_at
        FROM orders WHERE reference = ? AND user_id = ? FOR UPDATE`,
       [req.params.reference, req.userId],
     );
-    if (!orders[0] || orders[0].funding_model !== 'baya_demo') {
+    if (!orders[0]) {
       await connection.rollback();
       transactionStarted = false;
-      return res.status(404).json({ error: 'Commande Baya introuvable.' });
+      return res.status(404).json({ error: 'Commande introuvable.' });
     }
     if (orders[0].status === 'completed' || orders[0].receipt_confirmed_at) {
       await connection.rollback();
       transactionStarted = false;
       return res.status(409).json({ error: 'Cette offre ne peut plus être acceptée.' });
     }
-    await connection.query(
-      'UPDATE orders SET offer_accepted_at = COALESCE(offer_accepted_at, CURRENT_TIMESTAMP) WHERE id = ?',
-      [orders[0].id],
-    );
-    const materialsReleased = await releaseInitialBayaMaterials(connection, orders[0].id);
+    const currentOffer = await loadLatestOffer(connection, orders[0].id, { forUpdate: true });
+    if (!currentOffer || currentOffer.offer.eligible !== true) {
+      await connection.rollback();
+      transactionStarted = false;
+      return res.status(409).json({
+        error: currentOffer?.offer.raisons?.[0] || 'Aucune offre éligible n’est disponible pour cette commande.',
+      });
+    }
+    if (!currentOffer.acceptedAt) {
+      await connection.query(
+        'UPDATE order_offers SET accepted_at = CURRENT_TIMESTAMP WHERE id = ? AND accepted_at IS NULL',
+        [currentOffer.id],
+      );
+      await connection.query(
+        'UPDATE orders SET offer_accepted_at = COALESCE(offer_accepted_at, CURRENT_TIMESTAMP) WHERE id = ?',
+        [orders[0].id],
+      );
+      const [existingLots] = await connection.query(
+        `SELECT lot_number, quantity, payout_amount, materials_amount, materials_at_approval,
+          materials_at_mid_lot, materials_released_on_validation
+         FROM order_production_lots WHERE order_id = ? ORDER BY lot_number FOR UPDATE`,
+        [orders[0].id],
+      );
+      if (existingLots.length && existingLots.length !== currentOffer.offer.montants_par_lot.length) {
+        await connection.rollback();
+        transactionStarted = false;
+        return res.status(409).json({ error: 'Les lots enregistrés ne correspondent plus à la version de l’offre.' });
+      }
+      if (existingLots.some((existing, index) => {
+        const lot = currentOffer.offer.montants_par_lot[index];
+        return Number(existing.lot_number) !== lot.lot
+          || Number(existing.quantity) !== lot.quantite
+          || Number(existing.payout_amount) !== Number(lot.remuneration_a_validation)
+          || Number(existing.materials_amount) !== Number(lot.matieres_totales)
+          || Number(existing.materials_at_approval) !== Number(lot.matieres_a_approbation)
+          || Number(existing.materials_at_mid_lot) !== Number(lot.matieres_a_mi_lot)
+          || Number(existing.materials_released_on_validation) !== Number(lot.matieres_liberees_a_validation);
+      })) {
+        await connection.rollback();
+        transactionStarted = false;
+        return res.status(409).json({ error: 'Les montants des lots ne correspondent plus à la version de l’offre.' });
+      }
+      if (!existingLots.length) {
+        for (const lot of currentOffer.offer.montants_par_lot) {
+          await connection.query(
+            `INSERT INTO order_production_lots
+              (order_id, lot_number, quantity, payout_amount, materials_amount, materials_at_approval,
+               materials_at_mid_lot, materials_released_on_validation)
+             VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+            [
+              orders[0].id,
+              lot.lot,
+              lot.quantite,
+              lot.remuneration_a_validation,
+              lot.matieres_totales,
+              lot.matieres_a_approbation,
+              lot.matieres_a_mi_lot,
+              lot.matieres_liberees_a_validation,
+            ],
+          );
+        }
+      }
+    }
+    const materialsReleased = await releaseInitialOfferMaterials(connection, orders[0].id);
     await notifyRole(connection, 'finance', {
       eventKey: `offer-accepted:${orders[0].id}`,
-      title: 'Offre Baya acceptée',
-      message: `L’entrepreneur a accepté l’offre pour la commande ${req.params.reference}.`,
+      title: 'Offre de financement acceptée',
+      message: `L’entrepreneur a accepté l’offre version ${currentOffer.version} pour la commande ${req.params.reference}.`,
       destination: 'review',
       orderReference: req.params.reference,
     });
     await connection.commit();
     transactionStarted = false;
-    await audit(req, 'offer.accept', { orderReference: req.params.reference, details: { materialsReleased } });
-    return res.json({ offerAccepted: true, materialsReleased });
+    await audit(req, 'offer.accept', {
+      orderReference: req.params.reference,
+      details: { version: currentOffer.version, materialsReleased },
+    });
+    return res.json({ offerAccepted: true, offerVersion: currentOffer.version, materialsReleased });
   } catch (error) {
     if (transactionStarted) await connection.rollback();
     throw error;
@@ -1145,14 +1453,15 @@ app.post('/api/orders/:reference/shop-link', requireAuth, requireRole('entrepren
     const [orders] = await connection.query(
       `SELECT id, buyer_arboun_confirmed_at, receipt_confirmed_at, status
        FROM orders
-       WHERE reference = ? AND user_id = ? AND funding_model = 'baya_demo'
+       WHERE reference = ? AND user_id = ?
+         AND EXISTS (SELECT 1 FROM order_offers offer WHERE offer.order_id = orders.id)
        FOR UPDATE`,
       [req.params.reference, req.userId],
     );
     const order = orders[0];
     if (!order) {
       await connection.rollback();
-      return res.status(404).json({ error: 'Commande Baya introuvable.' });
+      return res.status(404).json({ error: 'Commande financée introuvable.' });
     }
     if (order.receipt_confirmed_at || order.status === 'completed') {
       await connection.rollback();
@@ -1168,9 +1477,9 @@ app.post('/api/orders/:reference/shop-link', requireAuth, requireRole('entrepren
          FROM order_production_lots WHERE order_id = ?`,
         [order.id],
       );
-      if (Number(lots[0].total_lots) !== 4 || Number(lots[0].approved_lots) !== 4) {
+      if (!Number(lots[0].total_lots) || Number(lots[0].approved_lots) !== Number(lots[0].total_lots)) {
         await connection.rollback();
-        return res.status(409).json({ error: 'Le lien de réception sera disponible après validation des quatre lots.' });
+        return res.status(409).json({ error: 'Le lien de réception sera disponible après validation de tous les lots.' });
       }
       purpose = 'receipt';
     }
@@ -1210,13 +1519,14 @@ app.post('/api/orders/:reference/shop-link/revoke', requireAuth, requireRole('en
     await connection.beginTransaction();
     const [orders] = await connection.query(
       `SELECT id FROM orders
-       WHERE reference = ? AND user_id = ? AND funding_model = 'baya_demo'
+       WHERE reference = ? AND user_id = ?
+         AND EXISTS (SELECT 1 FROM order_offers offer WHERE offer.order_id = orders.id)
        FOR UPDATE`,
       [req.params.reference, req.userId],
     );
     if (!orders[0]) {
       await connection.rollback();
-      return res.status(404).json({ error: 'Commande Baya introuvable.' });
+      return res.status(404).json({ error: 'Commande financée introuvable.' });
     }
     const [result] = await connection.query(
       `UPDATE shop_confirmation_links
@@ -1237,7 +1547,7 @@ app.post('/api/orders/:reference/shop-link/revoke', requireAuth, requireRole('en
 
 app.post('/api/orders/:reference/lots/:lotNumber/delivery-qr', requireAuth, requireRole('entrepreneur'), asyncRoute(async (req, res) => {
   const lotNumber = Number(req.params.lotNumber);
-  if (!Number.isInteger(lotNumber) || lotNumber < 1 || lotNumber > 4) {
+  if (!Number.isSafeInteger(lotNumber) || lotNumber < 1 || lotNumber > 65535) {
     return res.status(400).json({ error: 'Numéro de lot invalide.' });
   }
   const connection = await db.getConnection();
@@ -1247,18 +1557,24 @@ app.post('/api/orders/:reference/lots/:lotNumber/delivery-qr', requireAuth, requ
   try {
     await connection.beginTransaction();
     const [orders] = await connection.query(
-      `SELECT id, status FROM orders
-       WHERE reference = ? AND user_id = ? AND funding_model = 'baya_demo'
+      `SELECT id, status, offer_accepted_at FROM orders
+       WHERE reference = ? AND user_id = ?
+         AND EXISTS (SELECT 1 FROM order_offers offer
+                     WHERE offer.order_id = orders.id)
        FOR UPDATE`,
       [req.params.reference, req.userId],
     );
     if (!orders[0]) {
       await connection.rollback();
-      return res.status(404).json({ error: 'Commande Baya introuvable.' });
+      return res.status(404).json({ error: 'Commande financée introuvable.' });
     }
     if (orders[0].status === 'completed') {
       await connection.rollback();
       return res.status(409).json({ error: 'La commande est terminée ; aucun nouveau QR n’est nécessaire.' });
+    }
+    if (!orders[0].offer_accepted_at) {
+      await connection.rollback();
+      return res.status(409).json({ error: 'L’offre doit être acceptée avant de créer un QR fournisseur.' });
     }
     const [lots] = await connection.query(
       'SELECT id FROM order_production_lots WHERE order_id = ? AND lot_number = ? FOR UPDATE',
@@ -1316,7 +1632,7 @@ app.post('/api/orders/:reference/lots/:lotNumber/delivery-qr', requireAuth, requ
 
 app.post('/api/orders/:reference/lots/:lotNumber/delivery-qr/revoke', requireAuth, requireRole('entrepreneur'), asyncRoute(async (req, res) => {
   const lotNumber = Number(req.params.lotNumber);
-  if (!Number.isInteger(lotNumber) || lotNumber < 1 || lotNumber > 4) {
+  if (!Number.isSafeInteger(lotNumber) || lotNumber < 1 || lotNumber > 65535) {
     return res.status(400).json({ error: 'Numéro de lot invalide.' });
   }
   const connection = await db.getConnection();
@@ -1324,13 +1640,15 @@ app.post('/api/orders/:reference/lots/:lotNumber/delivery-qr/revoke', requireAut
     await connection.beginTransaction();
     const [orders] = await connection.query(
       `SELECT id FROM orders
-       WHERE reference = ? AND user_id = ? AND funding_model = 'baya_demo'
+       WHERE reference = ? AND user_id = ?
+         AND EXISTS (SELECT 1 FROM order_offers offer
+                     WHERE offer.order_id = orders.id AND offer.accepted_at IS NOT NULL)
        FOR UPDATE`,
       [req.params.reference, req.userId],
     );
     if (!orders[0]) {
       await connection.rollback();
-      return res.status(404).json({ error: 'Commande Baya introuvable.' });
+      return res.status(404).json({ error: 'Commande financée introuvable.' });
     }
     const [lots] = await connection.query(
       'SELECT id FROM order_production_lots WHERE order_id = ? AND lot_number = ? FOR UPDATE',
@@ -1448,14 +1766,27 @@ app.post('/api/public/shop/:token/confirm-arboun', asyncRoute(async (req, res) =
       await connection.rollback();
       return res.status(409).json({ error: 'La commande ne peut plus recevoir cette confirmation.' });
     }
+    const currentOffer = await loadLatestOffer(connection, order.id, { forUpdate: true });
+    if (!currentOffer || currentOffer.offer.eligible !== true) {
+      await connection.rollback();
+      return res.status(409).json({ error: 'Aucune offre éligible n’est disponible pour cette commande.' });
+    }
+    const arbounAmount = currentOffer.offer.arboun;
     await connection.query(
-      `UPDATE orders SET deposit = 450, buyer_arboun_confirmed_at = CURRENT_TIMESTAMP,
+      `UPDATE orders SET deposit = ?, buyer_arboun_confirmed_at = CURRENT_TIMESTAMP,
         stage = 0, status = 'review'
        WHERE id = ?`,
-      [order.id],
+      [arbounAmount, order.id],
     );
-    await recordSimulatedPayment(connection, order.id, 'shop-arboun', 'arboun_locked', 450, order.buyer_name || 'Boutique acheteuse');
-    await releaseInitialBayaMaterials(connection, order.id);
+    await recordSimulatedPayment(
+      connection,
+      order.id,
+      'shop-arboun',
+      'arboun_locked',
+      arbounAmount,
+      order.buyer_name || 'Boutique acheteuse',
+    );
+    await releaseInitialOfferMaterials(connection, order.id);
     await connection.query(
       'UPDATE shop_confirmation_links SET used_at = UTC_TIMESTAMP() WHERE id = ?',
       [link.id],
@@ -1508,15 +1839,28 @@ app.post('/api/public/shop/:token/confirm-receipt', asyncRoute(async (req, res) 
       await connection.rollback();
       return res.status(409).json({ error: 'La réception attend la validation des trois conditions de financement.' });
     }
+    if (await hasOpenDispute(connection, order.id)) {
+      await connection.rollback();
+      return res.status(409).json({ error: 'Un litige est ouvert : le versement du solde est suspendu jusqu’à sa clôture.' });
+    }
     const [lots] = await connection.query(
       `SELECT COUNT(*) AS total_lots,
         SUM(CASE WHEN status = 'approved' THEN 1 ELSE 0 END) AS approved_lots
        FROM order_production_lots WHERE order_id = ?`,
       [order.id],
     );
-    if (Number(order.stage) !== 2 || Number(lots[0].total_lots) !== 4 || Number(lots[0].approved_lots) !== 4) {
+    if (
+      Number(order.stage) !== 2
+      || !Number(lots[0].total_lots)
+      || Number(lots[0].approved_lots) !== Number(lots[0].total_lots)
+    ) {
       await connection.rollback();
-      return res.status(409).json({ error: 'La réception pourra être confirmée après validation des quatre lots.' });
+      return res.status(409).json({ error: 'La réception pourra être confirmée après validation de tous les lots.' });
+    }
+    const acceptedOffer = await loadLatestOffer(connection, order.id, { forUpdate: true });
+    if (!acceptedOffer?.acceptedAt || acceptedOffer.offer.eligible !== true) {
+      await connection.rollback();
+      return res.status(409).json({ error: 'Aucune offre acceptée n’est disponible pour cette commande.' });
     }
     await connection.query(
       `UPDATE orders SET receipt_confirmed_at = CURRENT_TIMESTAMP, final_balance_paid_at = CURRENT_TIMESTAMP,
@@ -1532,8 +1876,22 @@ app.post('/api/public/shop/:token/confirm-receipt', asyncRoute(async (req, res) 
       Number(order.deposit),
       'Institution agréée',
     );
-    await recordSimulatedPayment(connection, order.id, 'final-balance', 'final_balance', 675, 'Baya');
-    await recordSimulatedPayment(connection, order.id, 'financing-cost', 'financing_cost', 225, 'Coût du financement');
+    await recordSimulatedPayment(
+      connection,
+      order.id,
+      'final-balance',
+      'final_balance',
+      acceptedOffer.offer.solde,
+      'Entrepreneur',
+    );
+    await recordSimulatedPayment(
+      connection,
+      order.id,
+      'financing-cost',
+      'financing_cost',
+      acceptedOffer.offer.cout_financement,
+      'Coût du financement',
+    );
     await connection.query(
       'UPDATE shop_confirmation_links SET used_at = UTC_TIMESTAMP() WHERE id = ?',
       [link.id],
@@ -1559,15 +1917,17 @@ app.post('/api/public/shop/:token/confirm-receipt', asyncRoute(async (req, res) 
 
 const requireOwnedOrder = asyncRoute(async (req, res, next) => {
   const [rows] = await db.query(
-    `SELECT id, stage, status, funding_model, buyer_arboun_confirmed_at, offer_accepted_at,
-      finance_approved_at, materials_released_at
+    `SELECT id, stage, status, buyer_arboun_confirmed_at, offer_accepted_at,
+      finance_approved_at, materials_released_at,
+      EXISTS (SELECT 1 FROM order_offers offer
+        WHERE offer.order_id = orders.id) AS has_offer
      FROM orders WHERE reference = ? AND user_id = ?`,
     [req.params.reference, req.userId],
   );
   if (!rows[0]) return res.status(404).json({ error: 'Commande introuvable.' });
   if (rows[0].status === 'completed') return res.status(409).json({ error: 'Cette commande est terminée ; les preuves ne peuvent plus être modifiées.' });
   if (Number(rows[0].stage) >= 3) return res.status(409).json({ error: 'Toutes les étapes de cette commande sont déjà terminées.' });
-  if (rows[0].funding_model === 'baya_demo') {
+  if (Number(rows[0].has_offer)) {
     if (
       Number(rows[0].stage) !== 1
       || !rows[0].buyer_arboun_confirmed_at
@@ -1582,12 +1942,12 @@ const requireOwnedOrder = asyncRoute(async (req, res, next) => {
       });
     }
     const [lots] = await db.query(
-      `SELECT id, lot_number, quantity, status FROM order_production_lots
+      `SELECT id, lot_number, quantity, status, materials_at_mid_lot FROM order_production_lots
        WHERE order_id = ? AND status <> 'approved'
        ORDER BY lot_number LIMIT 1`,
       [rows[0].id],
     );
-    if (!lots[0]) return res.status(409).json({ error: 'Les quatre lots ont déjà été approuvés.' });
+    if (!lots[0]) return res.status(409).json({ error: 'Tous les lots ont déjà été approuvés.' });
     const [pendingProofs] = await db.query(
       "SELECT id FROM order_proofs WHERE production_lot_id = ? AND status = 'pending_review' LIMIT 1",
       [lots[0].id],
@@ -1634,8 +1994,10 @@ app.post(
     try {
       await connection.beginTransaction();
       const [orders] = await connection.query(
-        `SELECT id, reference, title, stage, status, funding_model, buyer_arboun_confirmed_at, offer_accepted_at,
-          finance_approved_at, materials_released_at, item_type, expected_quantity
+        `SELECT id, reference, title, stage, status, buyer_arboun_confirmed_at, offer_accepted_at,
+          finance_approved_at, materials_released_at, item_type, expected_quantity,
+          EXISTS (SELECT 1 FROM order_offers offer
+            WHERE offer.order_id = orders.id) AS has_offer
          FROM orders WHERE id = ? AND user_id = ? FOR UPDATE`,
         [req.order.id, req.userId],
       );
@@ -1645,7 +2007,12 @@ app.post(
       }
       let productionLotId = null;
       let proofStage = Number(orders[0].stage);
-      if (orders[0].funding_model === 'baya_demo') {
+      const proofType = req.body.proofType === undefined ? 'end' : req.body.proofType;
+      if (!['end', 'mid_lot'].includes(proofType)) {
+        await connection.rollback();
+        return res.status(400).json({ error: 'Le type de preuve doit être « mid_lot » ou « end ».' });
+      }
+      if (Number(orders[0].has_offer)) {
         if (
           proofStage !== 1
           || !orders[0].buyer_arboun_confirmed_at
@@ -1657,7 +2024,7 @@ app.post(
           return res.status(409).json({ error: 'La production ne peut pas encore recevoir de preuve.' });
         }
         const [lots] = await connection.query(
-          `SELECT id, lot_number, quantity, status FROM order_production_lots
+          `SELECT id, lot_number, quantity, status, materials_at_mid_lot FROM order_production_lots
            WHERE order_id = ? AND status <> 'approved'
            ORDER BY lot_number LIMIT 1 FOR UPDATE`,
           [orders[0].id],
@@ -1666,12 +2033,32 @@ app.post(
           await connection.rollback();
           return res.status(409).json({ error: 'Le lot actif a changé ; actualisez la commande.' });
         }
+        const [midLotPayments] = await connection.query(
+          `SELECT id FROM simulated_payments
+           WHERE order_id = ? AND production_lot_id = ? AND event_key = ?
+           FOR UPDATE`,
+          [orders[0].id, lots[0].id, `materials-mid-lot-${lots[0].lot_number}`],
+        );
+        if (proofType === 'mid_lot' && (
+          Number(lots[0].materials_at_mid_lot) <= 0 || midLotPayments.length
+        )) {
+          await connection.rollback();
+          return res.status(409).json({ error: 'Aucune tranche de matières de mi-lot n’attend de preuve.' });
+        }
+        if (proofType === 'end' && Number(lots[0].materials_at_mid_lot) > 0 && !midLotPayments.length) {
+          await connection.rollback();
+          return res.status(409).json({ error: 'La photo de mi-lot doit être approuvée avant la preuve de fin de lot.' });
+        }
         productionLotId = lots[0].id;
         proofProductionLotQuantity = Number(lots[0].quantity);
         proofStage = 1;
+        req.proofType = proofType;
+      } else if (proofType !== 'end') {
+        await connection.rollback();
+        return res.status(400).json({ error: 'Une preuve de mi-lot nécessite une offre de financement acceptée.' });
       }
       const [pendingProofs] = await connection.query(
-        orders[0].funding_model === 'baya_demo'
+        Number(orders[0].has_offer)
           ? "SELECT id FROM order_proofs WHERE production_lot_id = ? AND status = 'pending_review' LIMIT 1"
           : "SELECT id FROM order_proofs WHERE order_id = ? AND status = 'pending_review' LIMIT 1",
         [productionLotId || orders[0].id],
@@ -1686,12 +2073,14 @@ app.post(
       fileWritten = true;
       const [result] = await connection.query(
         `INSERT INTO order_proofs
-          (order_id, production_lot_id, stage, original_filename, stored_filename, mime_type, file_size, file_sha256, vision_consent, vision_consent_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, IF(?, CURRENT_TIMESTAMP, NULL))`,
+          (order_id, production_lot_id, stage, proof_type, original_filename, stored_filename, mime_type, file_size,
+           file_sha256, vision_consent, vision_consent_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, IF(?, CURRENT_TIMESTAMP, NULL))`,
         [
           orders[0].id,
           productionLotId,
           proofStage,
+          req.proofType || 'end',
           safeOriginalFilename(req.file.originalname),
           storedFilename,
           mimeType,
@@ -1780,6 +2169,7 @@ app.post(
         status: 'pending_review',
         stage: Number(proofOrder.stage),
         productionLotNumber: req.productionLot ? Number(req.productionLot.lot_number) : null,
+        proofType: req.proofType || 'end',
         note: null,
         visionStatus,
         visionErrorType,
@@ -1821,6 +2211,7 @@ app.get('/api/review/baya-orders', requireAuth, requireRole('finance'), asyncRou
   const [rows] = await db.query(
     `SELECT o.id, o.user_id, o.reference, o.title, o.amount, o.deposit, o.stage, o.status, o.buyer_name,
       o.expected_quantity, o.order_document_sha256, o.order_document_extracted,
+      latest_offer.offer_json, latest_offer.version AS offer_version,
       o.financing_cost, o.seller_net_amount,
       o.buyer_arboun_confirmed_at, o.offer_accepted_at, o.finance_approved_at, o.materials_released_at,
       o.receipt_confirmed_at, o.payment_term_days,
@@ -1831,7 +2222,9 @@ app.get('/api/review/baya-orders', requireAuth, requireRole('finance'), asyncRou
       (SELECT COALESCE(SUM(payment.amount), 0) FROM simulated_payments payment
        WHERE payment.order_id = o.id AND payment.event_type = 'final_balance') AS final_balance_paid_amount
      FROM orders o
-     WHERE o.funding_model = 'baya_demo'
+     JOIN order_offers latest_offer ON latest_offer.order_id = o.id
+       AND latest_offer.version = (SELECT MAX(current_offer.version)
+         FROM order_offers current_offer WHERE current_offer.order_id = o.id)
      ORDER BY o.created_at DESC`,
   );
   const [paymentRows] = rows.length
@@ -1913,6 +2306,7 @@ app.get('/api/review/baya-orders', requireAuth, requireRole('finance'), asyncRou
         cachedOpinion: cachedOpinions.get(Number(row.id)),
       })
   )));
+  const disputeCounts = await disputeCountsByOrder(db, rows.map((row) => row.id));
   return res.json({
     orders: rows.map((row, index) => {
       const fundedExposure = Number(row.funded_exposure);
@@ -1924,6 +2318,7 @@ app.get('/api/review/baya-orders', requireAuth, requireRole('finance'), asyncRou
         portfolioPaymentsByOrder.get(Number(row.id)) || [],
       );
       const lastPayment = latestPayments.get(Number(row.id));
+      const openDisputeCount = disputeCounts?.get(Number(row.id))?.open ?? null;
       return {
         reference: row.reference,
         title: row.title,
@@ -1943,6 +2338,8 @@ app.get('/api/review/baya-orders', requireAuth, requireRole('finance'), asyncRou
         exposure: receiptConfirmed
           ? fundedExposure + finalBalancePaidAmount - arbounReceivedAmount
           : fundedExposure,
+        openDisputeCount,
+        reviewState: openDisputeCount === null ? 'non suivi' : openDisputeCount > 0 ? 'en revue humaine' : null,
         arbounReceivedAmount,
         finalBalancePaidAmount,
         portfolio,
@@ -1953,6 +2350,8 @@ app.get('/api/review/baya-orders', requireAuth, requireRole('finance'), asyncRou
           lotNumber: lastPayment.lot_number === null ? null : Number(lastPayment.lot_number),
         } : null,
         productionLots: productionLotsByOrder.get(Number(row.id)) || [],
+        offer: parseStoredOffer(row.offer_json),
+        offerVersion: Number(row.offer_version),
         analysis: analyses[index],
         buyerOpinion: buyerOpinions[index],
       };
@@ -1967,28 +2366,39 @@ app.post('/api/review/baya-orders/:reference/approve', requireAuth, requireRole(
     await connection.beginTransaction();
     transactionStarted = true;
     const [orders] = await connection.query(
-      `SELECT id, user_id, reference, title, funding_model, status, finance_approved_at, receipt_confirmed_at
-       FROM orders WHERE reference = ? FOR UPDATE`,
+      `SELECT id, user_id, reference, title, status, finance_approved_at, receipt_confirmed_at
+       FROM orders
+       WHERE reference = ?
+         AND EXISTS (SELECT 1 FROM order_offers offer WHERE offer.order_id = orders.id)
+       FOR UPDATE`,
       [req.params.reference],
     );
-    if (!orders[0] || orders[0].funding_model !== 'baya_demo') {
+    if (!orders[0]) {
       await connection.rollback();
       transactionStarted = false;
-      return res.status(404).json({ error: 'Dossier Baya introuvable.' });
+      return res.status(404).json({ error: 'Dossier avec offre introuvable.' });
     }
     if (orders[0].status === 'completed' || orders[0].receipt_confirmed_at) {
       await connection.rollback();
       transactionStarted = false;
       return res.status(409).json({ error: 'Ce dossier est déjà terminé.' });
     }
+    const currentOffer = await loadLatestOffer(connection, orders[0].id, { forUpdate: true });
+    if (!currentOffer || currentOffer.offer.eligible !== true) {
+      await connection.rollback();
+      transactionStarted = false;
+      return res.status(409).json({
+        error: currentOffer?.offer.raisons?.[0] || 'Aucune offre éligible n’est disponible pour ce dossier.',
+      });
+    }
     await connection.query(
       'UPDATE orders SET finance_approved_at = COALESCE(finance_approved_at, CURRENT_TIMESTAMP) WHERE id = ?',
       [orders[0].id],
     );
-    const materialsReleased = await releaseInitialBayaMaterials(connection, orders[0].id);
+    const materialsReleased = await releaseInitialOfferMaterials(connection, orders[0].id);
     await insertNotification(connection, orders[0].user_id, {
       eventKey: `finance-approved:${orders[0].id}`,
-      title: 'Dossier Baya approuvé',
+      title: 'Dossier approuvé',
       message: `Le financeur a approuvé le dossier de la commande ${orders[0].title}.`,
       destination: 'orders',
       orderReference: orders[0].reference,
@@ -2007,7 +2417,7 @@ app.post('/api/review/baya-orders/:reference/approve', requireAuth, requireRole(
 
 app.get('/api/review/proofs', requireAuth, requireRole('finance'), asyncRoute(async (_req, res) => {
   const [rows] = await db.query(
-    `SELECT p.id AS proof_id, p.stage AS proof_stage, p.original_filename, p.file_size, p.mime_type, p.uploaded_at,
+    `SELECT p.id AS proof_id, p.stage AS proof_stage, p.proof_type, p.original_filename, p.file_size, p.mime_type, p.uploaded_at,
       p.vision_consent, p.vision_status, p.vision_article_count, p.vision_article_type,
       p.vision_matches_order, p.vision_confidence, p.vision_notes, p.vision_suggestion, p.vision_analyzed_at,
       p.vision_error_type, p.vision_cache_hit,
@@ -2016,6 +2426,8 @@ app.get('/api/review/proofs', requireAuth, requireRole('finance'), asyncRoute(as
       lot.lot_number AS production_lot_number, lot.quantity AS production_lot_quantity,
       o.reference, o.title, o.item_type, o.expected_quantity, o.supplier, o.amount, o.deposit, o.delivery_date,
       o.stage AS order_stage, o.funding_model,
+      (SELECT JSON_UNQUOTE(JSON_EXTRACT(offer.offer_json, '$.nb_lots'))
+       FROM order_offers offer WHERE offer.order_id = o.id ORDER BY offer.version DESC LIMIT 1) AS total_lot_count,
       u.email AS entrepreneur_email,
       (SELECT COUNT(*) FROM orders previous
        WHERE previous.user_id = o.user_id AND previous.status = 'completed') AS completed_order_count,
@@ -2032,6 +2444,7 @@ app.get('/api/review/proofs', requireAuth, requireRole('finance'), asyncRoute(as
     proofs: rows.map((row) => ({
       id: Number(row.proof_id),
       stage: Number(row.proof_stage),
+      proofType: row.proof_type,
       productionLotNumber: row.production_lot_number === null ? null : Number(row.production_lot_number),
       productionLotQuantity: row.production_lot_quantity === null ? null : Number(row.production_lot_quantity),
       vision: row.vision_status === 'completed' ? {
@@ -2069,6 +2482,9 @@ app.get('/api/review/proofs', requireAuth, requireRole('finance'), asyncRoute(as
           : `${row.delivery_date.getFullYear()}-${String(row.delivery_date.getMonth() + 1).padStart(2, '0')}-${String(row.delivery_date.getDate()).padStart(2, '0')}`,
         stage: Number(row.order_stage),
         fundingModel: row.funding_model,
+        totalLotCount: row.total_lot_count === null || row.total_lot_count === undefined
+          ? null
+          : Number(row.total_lot_count),
       },
       entrepreneurEmail: row.entrepreneur_email,
       assistance: buildReviewAssistance({
@@ -2191,8 +2607,10 @@ app.post('/api/review/proofs/:proofId/decision', requireAuth, requireRole('finan
       return res.status(404).json({ error: 'Preuve introuvable.' });
     }
     const [orders] = await connection.query(
-      `SELECT id, user_id, reference, title, stage, status, funding_model, buyer_arboun_confirmed_at, offer_accepted_at,
-        finance_approved_at, materials_released_at
+      `SELECT id, user_id, reference, title, supplier, stage, status, buyer_arboun_confirmed_at, offer_accepted_at,
+        finance_approved_at, materials_released_at,
+        EXISTS (SELECT 1 FROM order_offers offer
+          WHERE offer.order_id = orders.id) AS has_offer
        FROM orders WHERE id = ? FOR UPDATE`,
       [proofRefs[0].order_id],
     );
@@ -2201,7 +2619,7 @@ app.post('/api/review/proofs/:proofId/decision', requireAuth, requireRole('finan
       return res.status(404).json({ error: 'Commande introuvable.' });
     }
     const [proofs] = await connection.query(
-      'SELECT id, order_id, stage, status, production_lot_id FROM order_proofs WHERE id = ? FOR UPDATE',
+      'SELECT id, order_id, stage, proof_type, status, production_lot_id FROM order_proofs WHERE id = ? FOR UPDATE',
       [proofId],
     );
     const proof = proofs[0];
@@ -2217,8 +2635,12 @@ app.post('/api/review/proofs/:proofId/decision', requireAuth, requireRole('finan
       await connection.rollback();
       return res.status(409).json({ error: 'Cette preuve ne correspond plus à l’étape actuelle de la commande.' });
     }
+    if (decision === 'approved' && Number(orders[0].has_offer) && await hasOpenDispute(connection, orders[0].id)) {
+      await connection.rollback();
+      return res.status(409).json({ error: 'Un litige est ouvert : aucun nouveau versement ne peut être approuvé avant sa clôture.' });
+    }
 
-    if (orders[0].funding_model === 'baya_demo') {
+    if (Number(orders[0].has_offer)) {
       if (
         Number(orders[0].stage) !== 1
         || !orders[0].buyer_arboun_confirmed_at
@@ -2231,7 +2653,9 @@ app.post('/api/review/proofs/:proofId/decision', requireAuth, requireRole('finan
         return res.status(409).json({ error: 'La preuve ne correspond pas à un lot de production actif.' });
       }
       const [lots] = await connection.query(
-        'SELECT id, lot_number, payout_amount, status FROM order_production_lots WHERE id = ? AND order_id = ? FOR UPDATE',
+        `SELECT id, lot_number, payout_amount, materials_at_mid_lot,
+          materials_released_on_validation, status
+         FROM order_production_lots WHERE id = ? AND order_id = ? FOR UPDATE`,
         [proof.production_lot_id, proof.order_id],
       );
       if (!lots[0] || lots[0].status !== 'pending_review') {
@@ -2247,61 +2671,85 @@ app.post('/api/review/proofs/:proofId/decision', requireAuth, requireRole('finan
     let orderStage = Number(orders[0].stage);
     let orderStatus = orders[0].status;
     let decisionLabel = `de l’étape ${Number(proof.stage) + 1}`;
-    if (orders[0].funding_model === 'baya_demo') {
+    if (Number(orders[0].has_offer)) {
       const [lotRows] = await connection.query(
-        'SELECT id, lot_number, payout_amount FROM order_production_lots WHERE id = ? AND order_id = ?',
+        `SELECT id, lot_number, payout_amount, materials_at_mid_lot,
+          materials_released_on_validation
+         FROM order_production_lots WHERE id = ? AND order_id = ?`,
         [proof.production_lot_id, proof.order_id],
       );
       const lot = lotRows[0];
-      decisionLabel = `du lot ${lot.lot_number}`;
-      if (decision === 'approved') {
-        await connection.query(
-          `UPDATE order_production_lots SET status = 'approved', decision_type = 'finance_review',
-            approved_at = CURRENT_TIMESTAMP, paid_at = CURRENT_TIMESTAMP WHERE id = ?`,
-          [lot.id],
-        );
-        await recordSimulatedPayment(
-          connection,
-          proof.order_id,
-          `production-lot-${lot.lot_number}`,
-          'production_lot',
-          Number(lot.payout_amount),
-          'Baya',
-          lot.id,
-        );
-        if (Number(lot.lot_number) < 4) {
-          const [nextLots] = await connection.query(
-            `SELECT id, lot_number FROM order_production_lots
-             WHERE order_id = ? AND lot_number = ? FOR UPDATE`,
-            [proof.order_id, Number(lot.lot_number) + 1],
-          );
-          if (!nextLots[0]) throw new Error(`Le lot ${Number(lot.lot_number) + 1} est absent de la commande Baya.`);
+      decisionLabel = proof.proof_type === 'mid_lot'
+        ? `de mi-lot du lot ${lot.lot_number}`
+        : `du lot ${lot.lot_number}`;
+      if (proof.proof_type === 'mid_lot') {
+        if (decision === 'approved') {
           await recordSimulatedPayment(
             connection,
             proof.order_id,
-            `materials-lot-${nextLots[0].lot_number}`,
+            `materials-mid-lot-${lot.lot_number}`,
             'materials_supplier',
-            750,
-            'Fournisseur d’alfa',
-            nextLots[0].id,
+            String(lot.materials_at_mid_lot),
+            orders[0].supplier,
+            lot.id,
           );
         }
-        const [approvedLots] = await connection.query(
-          "SELECT COUNT(*) AS count FROM order_production_lots WHERE order_id = ? AND status = 'approved'",
-          [proof.order_id],
-        );
-        orderStage = Number(approvedLots[0].count) === 4 ? 2 : 1;
-        orderStatus = 'in_progress';
-        await connection.query('UPDATE orders SET stage = ?, status = ? WHERE id = ?', [
-          orderStage,
-          orderStatus,
-          proof.order_id,
-        ]);
-      } else {
         await connection.query(
-          "UPDATE order_production_lots SET status = 'rejected', decision_type = NULL WHERE id = ?",
+          "UPDATE order_production_lots SET status = 'awaiting_proof' WHERE id = ?",
           [lot.id],
         );
+      } else {
+        if (decision === 'approved') {
+          await connection.query(
+            `UPDATE order_production_lots SET status = 'approved', decision_type = 'finance_review',
+              approved_at = CURRENT_TIMESTAMP, paid_at = CURRENT_TIMESTAMP WHERE id = ?`,
+            [lot.id],
+          );
+          await recordSimulatedPayment(
+            connection,
+            proof.order_id,
+            `production-lot-${lot.lot_number}`,
+            'production_lot',
+            String(lot.payout_amount),
+            'Entrepreneur',
+            lot.id,
+          );
+          if (Number(lot.materials_released_on_validation) > 0) {
+            const [nextLots] = await connection.query(
+              `SELECT id, lot_number FROM order_production_lots
+               WHERE order_id = ? AND lot_number = ? FOR UPDATE`,
+              [proof.order_id, Number(lot.lot_number) + 1],
+            );
+            if (!nextLots[0]) throw new Error(`Le lot suivant celui du lot ${lot.lot_number} est absent.`);
+            await recordSimulatedPayment(
+              connection,
+              proof.order_id,
+              `materials-lot-${nextLots[0].lot_number}`,
+              'materials_supplier',
+              String(lot.materials_released_on_validation),
+              orders[0].supplier,
+              nextLots[0].id,
+            );
+          }
+          const [approvedLots] = await connection.query(
+            `SELECT COUNT(*) AS count,
+              (SELECT COUNT(*) FROM order_production_lots WHERE order_id = ?) AS total
+             FROM order_production_lots WHERE order_id = ? AND status = 'approved'`,
+            [proof.order_id, proof.order_id],
+          );
+          orderStage = Number(approvedLots[0].count) === Number(approvedLots[0].total) ? 2 : 1;
+          orderStatus = 'in_progress';
+          await connection.query('UPDATE orders SET stage = ?, status = ? WHERE id = ?', [
+            orderStage,
+            orderStatus,
+            proof.order_id,
+          ]);
+        } else {
+          await connection.query(
+            "UPDATE order_production_lots SET status = 'rejected', decision_type = NULL WHERE id = ?",
+            [lot.id],
+          );
+        }
       }
     } else if (decision === 'approved') {
       orderStage += 1;

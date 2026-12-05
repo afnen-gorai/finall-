@@ -12,8 +12,11 @@ const steps = [
   { title: 'Livraison & solde', short: 'Livraison', share: 25 },
 ];
 
+const numeric = (value) => Number.parseFloat(value ?? 0) || 0;
 const money = (amount) =>
-  `${new Intl.NumberFormat('fr-FR').format(amount)} DT`;
+  `${new Intl.NumberFormat('fr-FR').format(numeric(amount))} DT`;
+const hasOffer = (order) => Boolean(order?.offer);
+const offerLotCount = (order) => Number(order?.offer?.nb_lots ?? order?.productionLots?.length ?? 0);
 
 const passportMetrics = (orders) => {
   const completedOrders = orders.filter((order) => order.status === 'Terminée');
@@ -61,53 +64,57 @@ const emptyOrderDraft = {
   buyerName: '',
   buyerTaxId: '',
   unitPrice: '',
+  materialsCost: '',
   orderDate: '',
   paymentTermDays: '',
   deliveryDate: '',
 };
 
-const stepsForOrder = (order) => order.fundingModel === 'baya_demo'
+const stepsForOrder = (order) => hasOffer(order)
   ? [
     {
       title: 'Matières',
-      amountLabel: `${money(order.materialsReleasedAmount ?? 0).replace(/ DT$/, '')} / ${money(3000)} versés au fournisseur`,
+      amountLabel: `${money(order.materialsReleasedAmount ?? 0).replace(/ DT$/, '')} / ${money(order.offer?.cout_matieres ?? 0)} versés au fournisseur`,
     },
-    { title: 'Production du lot', amountLabel: '4 lots de 25 · 150 DT par lot' },
-    { title: 'Livraison et solde', amountLabel: '675 DT après réception confirmée' },
+    { title: 'Production des lots', amountLabel: `${offerLotCount(order)} lots · montants selon l’offre acceptée` },
+    { title: 'Livraison et solde', amountLabel: `${money(order.offer?.solde ?? 0)} après réception confirmée` },
   ]
   : steps.map((step) => ({
     ...step,
-    amountLabel: `${step.share}% du financement · ${money(Math.round(order.amount * step.share / 100))}`,
+    amountLabel: `${step.share}% du financement · ${money(Math.round(numeric(order.amount) * step.share / 100))}`,
   }));
 
 const isStepComplete = (order, index) => {
-  if (order.fundingModel === 'baya_demo') {
+  if (hasOffer(order)) {
+    if (order.offer?.eligible !== true) return false;
     return index === 0
-      ? Number(order.materialsReleasedAmount ?? 0) >= 3000
+      ? numeric(order.materialsReleasedAmount ?? 0) >= numeric(order.offer?.cout_matieres)
       : index === 1
-        ? order.approvedLotCount === 4
+        ? order.approvedLotCount === offerLotCount(order)
         : order.receiptConfirmed;
   }
   return order.status === 'Terminée' || index < order.stage;
 };
 
 const stepState = (order, index, proof) => {
-  if (order.fundingModel === 'baya_demo') {
+  if (hasOffer(order)) {
+    if (order.offer?.eligible !== true) return 'Offre non éligible';
     if (index === 0) {
-      return `${money(order.materialsReleasedAmount ?? 0).replace(/ DT$/, '')} / ${money(3000)} versés au fournisseur`;
+      return `${money(order.materialsReleasedAmount ?? 0).replace(/ DT$/, '')} / ${money(order.offer?.cout_matieres ?? 0)} versés au fournisseur`;
     }
     if (index === 1) {
-      if (order.approvedLotCount === 4) return '4 lots approuvés';
+      const count = offerLotCount(order);
+      if (order.approvedLotCount === count) return `${count} lots approuvés`;
       const currentLot = order.currentLotNumber || order.approvedLotCount + 1;
-      if (proof?.productionLotNumber === currentLot && proof.status === 'pending_review') return `Lot ${currentLot}/4 · à vérifier`;
-      if (proof?.productionLotNumber === currentLot && proof.status === 'rejected') return `Lot ${currentLot}/4 · preuve refusée`;
-      return `Lot ${currentLot}/4 · preuve attendue`;
+      if (proof?.productionLotNumber === currentLot && proof.status === 'pending_review') return `Lot ${currentLot}/${count} · à vérifier`;
+      if (proof?.productionLotNumber === currentLot && proof.status === 'rejected') return `Lot ${currentLot}/${count} · preuve refusée`;
+      return `Lot ${currentLot}/${count} · preuve attendue`;
     }
     return order.receiptConfirmed
-      ? 'Solde de 675 DT versé'
-      : order.approvedLotCount === 4
+      ? `Solde de ${money(order.offer?.solde ?? 0)} versé`
+      : order.approvedLotCount === offerLotCount(order)
         ? 'En attente de la réception boutique'
-        : 'Après validation des quatre lots';
+        : `Après validation des ${offerLotCount(order)} lots`;
   }
   const isCurrent = order.status !== 'Terminée' && index === Math.min(order.stage, steps.length - 1);
   if (isStepComplete(order, index)) return 'Validée';
@@ -223,7 +230,7 @@ function AuthenticatedApp() {
     ? 0
     : selectedOrder.status === 'Terminée'
     ? 100
-    : selectedOrder.fundingModel === 'baya_demo'
+    : hasOffer(selectedOrder)
       ? Math.round((selectedOrder.stage / 3) * 100)
       : steps.slice(0, selectedOrder.stage).reduce((total, step) => total + step.share, 0);
 
@@ -357,7 +364,7 @@ function AuthenticatedApp() {
   }, [notificationsOpen]);
 
   useEffect(() => {
-    const bayaOrders = orders.filter((order) => order.fundingModel === 'baya_demo');
+    const bayaOrders = orders.filter((order) => hasOffer(order));
     if (!token || user?.role === 'finance' || bayaOrders.length === 0) {
       setScoreAnalyses({});
       setScoreAnalysisErrors({});
@@ -558,6 +565,7 @@ function AuthenticatedApp() {
           buyerName: orderDraft.buyerName,
           buyerTaxId: orderDraft.buyerTaxId,
           unitPrice,
+          materialsCost: orderDraft.materialsCost === '' ? undefined : Number(orderDraft.materialsCost),
           orderDate: orderDraft.orderDate,
           paymentTermDays: orderDraft.paymentTermDays === '' ? null : Number(orderDraft.paymentTermDays),
           deliveryDate: orderDraft.deliveryDate,
@@ -666,6 +674,18 @@ function AuthenticatedApp() {
     const formData = new FormData();
     formData.append('proof', file);
     formData.append('visionConsent', String(proofVisionConsent));
+    const activeLot = selectedOrder?.productionLots.find(
+      (lot) => lot.lotNumber === selectedOrder.currentLotNumber,
+    );
+    const hasApprovedMidLotProof = selectedOrder?.proof?.proofType === 'mid_lot'
+      && selectedOrder.proof.status === 'approved'
+      && selectedOrder.proof.productionLotNumber === selectedOrder.currentLotNumber;
+    formData.append(
+      'proofType',
+      hasOffer(selectedOrder) && numeric(activeLot?.materialsAtMidLot) > 0 && !hasApprovedMidLotProof
+        ? 'mid_lot'
+        : 'end',
+    );
     event.target.value = '';
     try {
       const { proof } = await apiRequest(`/api/orders/${encodeURIComponent(selectedOrderId)}/proofs`, {
@@ -1170,6 +1190,7 @@ function AuthenticatedApp() {
                 <label>Prix unitaire (DT)<input name="unitPrice" value={orderDraft.unitPrice} onChange={updateOrderDraft} type="number" min="0.001" step="0.001" placeholder="45" required /></label>
                 <label>Montant de la commande (DT)<input name="amount" value={orderDraft.amount} onChange={updateOrderDraft} type="number" min="100" step="1" placeholder="4500" required /></label>
               </div>
+              <label>Coût des matières (DT)<input name="materialsCost" value={orderDraft.materialsCost} onChange={updateOrderDraft} type="number" min="0.001" step="0.001" placeholder="3000" /><small>Requis pour calculer l’offre de financement à partir du bon vérifié.</small></label>
               <div className="form-row">
                 <label>Arboun versé (DT)<input name="deposit" value={orderDraft.deposit} onChange={updateOrderDraft} type="number" min="0" step="1" placeholder="450" required /></label>
                 <label>Délai de paiement (jours)<input name="paymentTermDays" value={orderDraft.paymentTermDays} onChange={updateOrderDraft} type="number" min="0" max="36500" step="1" placeholder="45" /></label>
@@ -1287,8 +1308,9 @@ function PublicShopPage({ token }) {
     && !shop.buyerArbounConfirmed;
   const canConfirmReceipt = shop.linkPurpose === 'receipt'
     && !shop.linkUsed
-    && shop.approvedLotCount === 4
+    && shop.approvedLotCount === Number(shop.offer?.nb_lots ?? 0)
     && !shop.receiptConfirmed;
+  const lotCount = Number(shop.offer?.nb_lots ?? shop.productionLots.length);
 
   return (
     <main className="shop-page">
@@ -1308,7 +1330,7 @@ function PublicShopPage({ token }) {
             ? 'Arboun déduit de la facture'
             : shop.buyerArbounConfirmed
               ? 'Arboun bloqué'
-              : 'Arboun à bloquer'}</span><strong>{money(450)}</strong></div>
+              : 'Arboun à bloquer'}</span><strong>{money(shop.offer?.arboun ?? 0)}</strong></div>
           <div><span>Reste à payer</span><strong>{money(shop.remainingAmount)} · {shop.paymentTermDays} jours après livraison</strong></div>
         </div>
 
@@ -1316,7 +1338,7 @@ function PublicShopPage({ token }) {
           <h2>Avancement des lots</h2>
           {shop.productionLots.map((lot) => (
             <div className="shop-lot-row" key={lot.lotNumber}>
-              <span>Lot {lot.lotNumber}/4 · {lot.quantity} sacs</span>
+              <span>Lot {lot.lotNumber}/{lotCount} · {lot.quantity} articles</span>
               <strong>{lot.status === 'approved'
                 ? lot.decisionType === 'demo_advance'
                   ? 'Approuvé · avance de démonstration'
@@ -1333,8 +1355,8 @@ function PublicShopPage({ token }) {
         <section className="shop-rules" aria-labelledby="shop-rules-title">
           <h2 id="shop-rules-title">Règles de l’arboun (démonstration)</h2>
           <ol>
-            <li>À la livraison, l’arboun de 450 DT est déduit de la facture : il reste 4 050 DT à payer, 45 jours après la livraison.</li>
-            <li>Si la boutique annule la commande sans motif, l’arboun n’est pas remboursé.</li>
+            <li>À la livraison, l’arboun de {money(shop.offer?.arboun ?? 0)} est déduit de la facture : il reste {money(shop.remainingAmount)} à payer, {shop.paymentTermDays} jours après la livraison.</li>
+            <li>Les conditions de remboursement de l’arboun sont celles du contrat de la commande.</li>
             <li>Si la commande n’est pas livrée, l’arboun est rendu à la boutique.</li>
           </ol>
         </section>
@@ -1345,10 +1367,10 @@ function PublicShopPage({ token }) {
             : shop.linkPurpose === 'arboun'
               ? shop.buyerArbounConfirmed
                 ? 'L’arboun a déjà été confirmé. Ce lien ne peut pas confirmer la réception.'
-                : 'Ce lien permet uniquement de confirmer et bloquer l’arboun de 450 DT.'
+                : `Ce lien permet uniquement de confirmer et bloquer l’arboun de ${money(shop.offer?.arboun ?? 0)}.`
               : shop.receiptConfirmed
                 ? 'Réception confirmée ; la dernière étape de financement est débloquée (simulation).'
-                : 'Les quatre lots sont approuvés. Ce lien permet uniquement de confirmer la réception.'}
+                : `Les ${lotCount} lots sont approuvés. Ce lien permet uniquement de confirmer la réception.`}
         </div>
 
         {error && <p className="form-error" role="alert">{error}</p>}
@@ -1357,7 +1379,7 @@ function PublicShopPage({ token }) {
           disabled={busy}
           onClick={() => confirm('confirm-arboun')}
         >
-          {busy ? 'Confirmation…' : 'Je confirme et je bloque l’arboun de 450 DT'}
+          {busy ? 'Confirmation…' : `Je confirme et je bloque l’arboun de ${money(shop.offer?.arboun ?? 0)}`}
         </button>}
         {canConfirmReceipt && <button
           className="button button-primary shop-action"
@@ -1428,14 +1450,14 @@ function PublicSupplierDeliveryPage({ token }) {
         <p className="shop-subtitle">{delivery.supplier} · Commande {delivery.orderReference}</p>
         <div className="shop-details">
           <div><span>Commande</span><strong>{delivery.orderTitle}</strong></div>
-          <div><span>Lot financé</span><strong>{delivery.lotNumber}/4 · {delivery.quantity} sacs</strong></div>
+          <div><span>Lot financé</span><strong>{delivery.lotNumber}/{delivery.totalLotCount} · {delivery.quantity} articles</strong></div>
           <div><span>Matières financées</span><strong>{money(delivery.amount)}</strong></div>
           <div><span>QR valable jusqu’au</span><strong>{new Intl.DateTimeFormat('fr-FR', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(delivery.expiresAt))}</strong></div>
         </div>
         <div className="shop-status" role="status">
           {delivery.confirmed
             ? 'La livraison de matières est confirmée. Cette confirmation sert au suivi ; elle ne modifie aucun paiement.'
-            : 'En scannant ce QR, vous confirmez avoir livré les matières de ce lot à Baya.'}
+            : 'En scannant ce QR, vous confirmez avoir livré les matières de ce lot à l’artisane.'}
         </div>
         {error && <p className="form-error" role="alert">{error}</p>}
         {!delivery.confirmed && <button className="button button-primary shop-action" disabled={busy} onClick={confirmDelivery}>
@@ -1539,7 +1561,7 @@ function ScoreAnalysis({ analysis, error = '', audience = 'finance' }) {
         <div><span>{entrepreneurView ? 'Assurance :' : 'Prime · taux uniquement'}</span><strong>{entrepreneurView
           ? `${recommendation(analysis.premiumRatePercent)}, incluse dans le coût`
           : recommendation(analysis.premiumRatePercent)}</strong></div>
-        <div><span>Coût · net Baya</span><strong>{money(analysis.financingCost)} · {money(analysis.sellerNetAmount)}</strong></div>
+        <div><span>Coût · net artisane</span><strong>{money(analysis.financingCost)} · {money(analysis.sellerNetAmount)}</strong></div>
       </div>
       <div className="score-analysis-explanations">
         <strong>Explications</strong>
@@ -1610,9 +1632,9 @@ function ReviewPage({
       <section className="welcome-row inner-welcome">
         <div><div className="eyebrow">ESPACE FINANCEUR</div><h1>Dossiers et preuves</h1><p className="page-subtitle">Approuvez les dossiers avant tout décaissement, puis examinez les preuves de production.</p></div>
       </section>
-      {dossierError && <p className="form-error" role="alert">Impossible de charger les dossiers Baya : {dossierError}</p>}
-      {bayaOrders.length > 0 && <section className="review-baya-orders" aria-label="Dossiers Baya">
-        <h2>Dossiers de financement Baya</h2>
+      {dossierError && <p className="form-error" role="alert">Impossible de charger les dossiers : {dossierError}</p>}
+      {bayaOrders.length > 0 && <section className="review-baya-orders" aria-label="Dossiers de financement">
+        <h2>Dossiers de financement</h2>
         {bayaOrders.map((order) => (
           <article className="panel review-baya-card" key={order.reference}>
             <div className="review-card-header">
@@ -1620,10 +1642,19 @@ function ReviewPage({
               <span className="pill pill-progress"><i /> {order.status === 'completed' ? 'Terminée' : order.financeApproved ? 'Approuvé' : 'À approuver'}</span>
             </div>
             <div className="review-baya-conditions">
-              <span className={order.offerAccepted ? 'condition-met' : ''}>Offre Baya {order.offerAccepted ? 'acceptée' : 'en attente'}</span>
+              <span className={order.offerAccepted ? 'condition-met' : ''}>Offre {order.offerAccepted ? 'acceptée' : 'en attente'}</span>
               <span className={order.buyerArbounConfirmed ? 'condition-met' : ''}>Arboun {order.buyerArbounConfirmed ? 'bloqué' : 'en attente'}</span>
               <span className={order.financeApproved ? 'condition-met' : ''}>Dossier financeur {order.financeApproved ? 'approuvé' : 'en attente'}</span>
             </div>
+            <div className="review-portfolio-grid" aria-label="Résumé de l’offre calculée">
+              <div><span>Lots</span><strong>{order.offer?.eligible ? order.offer.nb_lots : 'Non éligible'}</strong></div>
+              <div><span>Matières</span><strong>{money(order.offer?.cout_matieres ?? 0)}</strong></div>
+              <div><span>Coût financement</span><strong>{money(order.offer?.cout_financement ?? 0)}</strong></div>
+              <div><span>Net artisane</span><strong>{money(order.offer?.net_artisane ?? 0)}</strong></div>
+              <div><span>Solde</span><strong>{money(order.offer?.solde ?? 0)}</strong></div>
+              <div><span>Plafond</span><strong>{money(order.offer?.plafond_financement ?? 0)}</strong></div>
+            </div>
+            {order.offer?.eligible === false && <p className="form-error" role="status">{order.offer.raisons?.[0] || 'Offre non éligible.'} {order.offer.conseil}</p>}
             {order.productionLots.length > 0 && <div className="production-lots">
               <strong>Décision par lot</strong>
               {order.productionLots.map((lot) => (
@@ -1645,12 +1676,13 @@ function ReviewPage({
             {!order.financeApproved && order.status !== 'completed' && <BuyerAiOpinion opinion={order.buyerOpinion} />}
             <div className="review-baya-exposure">
               <span>Exposition cumulée</span><strong>{money(order.exposure ?? order.fundedExposure)}</strong>
-              <small>Versements cumulés matières et lots : 750 → 1 650 → 2 550 → 3 450 → 3 600 DT</small>
+              <small>Exposition cumulée issue des versements réellement enregistrés.</small>
+              {order.openDisputeCount > 0 && <small className="review-baya-settlement" role="status">En revue humaine : {order.openDisputeCount} litige{order.openDisputeCount > 1 ? 's' : ''} ouvert{order.openDisputeCount > 1 ? 's' : ''}. Aucun nouveau versement ne sera effectué avant clôture.</small>}
               <small className="review-baya-settlement" role="status">{order.receiptConfirmed
-                ? `Solde de ${money(order.finalBalancePaidAmount)} versé à Baya ; arboun de ${money(order.arbounReceivedAmount)} reçu du séquestre ; créance de ${money(order.amount - order.deposit)} sur la boutique, échéance à ${order.paymentTermDays} jours ; exposition : ${money(order.exposure)}`
+                ? `Solde de ${money(order.finalBalancePaidAmount)} versé à l’artisane ; arboun de ${money(order.arbounReceivedAmount)} reçu du séquestre ; créance de ${money(numeric(order.amount) - numeric(order.deposit))} sur la boutique, échéance à ${order.paymentTermDays} jours ; exposition : ${money(order.exposure)}`
                 : order.lastPayment
-                  ? `Dernier versement effectué : ${money(order.lastPayment.amount)} ${order.lastPayment.eventType === 'production_lot' ? 'à Baya' : 'au fournisseur'}${order.lastPayment.lotNumber ? ` (lot ${order.lastPayment.lotNumber})` : ''}.`
-                  : 'Aucun versement au fournisseur ou à Baya à ce stade.'}</small>
+                  ? `Dernier versement effectué : ${money(order.lastPayment.amount)} ${order.lastPayment.eventType === 'production_lot' ? 'à l’artisane' : 'au fournisseur'}${order.lastPayment.lotNumber ? ` (lot ${order.lastPayment.lotNumber})` : ''}.`
+                  : 'Aucun versement au fournisseur ou à l’artisane à ce stade.'}</small>
             </div>
             <div className="review-portfolio-grid" aria-label="Portefeuille de suivi du dossier">
               <div><span>Versé au fournisseur</span><strong>{money(order.portfolio?.supplierPaid ?? 0)}</strong></div>
@@ -1661,11 +1693,11 @@ function ReviewPage({
             </div>
             <div className="review-baya-actions">
               <span>{order.materialsReleased
-                ? 'Les trois conditions sont réunies ; le fournisseur a reçu 750 DT pour le lot 1.'
+                ? `Les trois conditions sont réunies ; le fournisseur a reçu ${money(order.offer?.montants_par_lot?.[0]?.matieres_a_approbation ?? 0)} pour le lot 1.`
                 : 'Cette approbation seule ne déclenche aucun versement.'}</span>
               <button
                 className="button button-primary"
-                disabled={order.financeApproved || order.status === 'completed'}
+                disabled={order.financeApproved || order.status === 'completed' || order.offer?.eligible !== true}
                 onClick={() => onApproveDossier(order.reference)}
               >
                 {order.financeApproved ? 'Dossier approuvé' : 'Approuver le dossier'}
@@ -1690,9 +1722,9 @@ function ReviewPage({
             <article className="panel review-card" key={proof.id}>
               <div className="review-card-header">
                 <div>
-                  <div className="eyebrow">RÉF. {proof.order.reference} · {proof.productionLotNumber ? `LOT ${proof.productionLotNumber}/4` : `ÉTAPE ${proof.stage + 1}`}</div>
+                  <div className="eyebrow">RÉF. {proof.order.reference} · {proof.productionLotNumber ? `LOT ${proof.productionLotNumber}/${proof.order.totalLotCount ?? '—'}` : `ÉTAPE ${proof.stage + 1}`}</div>
                   <h2>{proof.productionLotNumber
-                    ? `Lot ${proof.productionLotNumber}/4 : ${proof.productionLotQuantity} ${proof.order.itemType.toLowerCase()} attendus`
+                    ? `Lot ${proof.productionLotNumber}/${proof.order.totalLotCount ?? '—'} : ${proof.productionLotQuantity} ${proof.order.itemType.toLowerCase()} attendus`
                     : proof.order.title}</h2>
                 </div>
                 <span className="pill pill-progress"><i /> À examiner</span>
@@ -1763,10 +1795,10 @@ function ReviewPage({
 
 function Overview({ activeOrders, orders, selectedOrder, progress, currentStep, onCreate, onOpenOrders, onOpenPassport, onSelectOrder }) {
   const passport = passportMetrics(orders);
-  const isBayaDemo = selectedOrder.fundingModel === 'baya_demo';
-  const associatedAmount = isBayaDemo
+  const isOfferOrder = hasOffer(selectedOrder);
+  const associatedAmount = isOfferOrder
     ? selectedOrder.fundedExposure
-      + (selectedOrder.receiptConfirmed ? 675 : 0)
+      + (selectedOrder.receiptConfirmed ? numeric(selectedOrder.offer?.solde) : 0)
       + (selectedOrder.status === 'Terminée' ? selectedOrder.financingCost : 0)
     : Math.round(selectedOrder.amount * progress / 100);
   const orderSteps = stepsForOrder(selectedOrder);
@@ -1818,7 +1850,7 @@ function Overview({ activeOrders, orders, selectedOrder, progress, currentStep, 
             </div>
             <span className={`pill ${selectedOrder.status === 'Terminée' ? 'pill-done' : 'pill-progress'}`}><i /> {selectedOrder.status}</span>
           </div>
-          {!isBayaDemo && <>
+          {!isOfferOrder && <>
             <div className="order-progress-copy"><span>Avancement du financement</span><strong>{progress}%</strong></div>
             <div className="progress-track"><span style={{ width: `${progress}%` }} /></div>
           </>}
@@ -1827,7 +1859,7 @@ function Overview({ activeOrders, orders, selectedOrder, progress, currentStep, 
               const isComplete = isStepComplete(selectedOrder, index);
               const isCurrent = selectedOrder.status !== 'Terminée' && index === currentStep;
               const currentProof = selectedOrder.proof?.stage === selectedOrder.stage
-                && (selectedOrder.fundingModel !== 'baya_demo'
+                && (!isOfferOrder
                   || selectedOrder.proof.productionLotNumber === selectedOrder.currentLotNumber)
                 ? selectedOrder.proof
                 : null;
@@ -1844,9 +1876,9 @@ function Overview({ activeOrders, orders, selectedOrder, progress, currentStep, 
             <div><span>Montant total</span><strong>{money(selectedOrder.amount)}</strong></div>
             <div><span>Arboun boutique</span><strong>{money(selectedOrder.deposit)}</strong></div>
             <div><span>Livraison prévue</span><strong>{selectedOrder.date}</strong></div>
-            {isBayaDemo && <>
+            {isOfferOrder && <>
               <div><span>Coût du financement</span><strong>{money(selectedOrder.financingCost)}</strong></div>
-              <div><span>Net pour Baya</span><strong>{money(selectedOrder.sellerNetAmount)}</strong></div>
+              <div><span>Net artisane</span><strong>{money(selectedOrder.offer?.net_artisane ?? selectedOrder.sellerNetAmount)}</strong></div>
             </>}
             <button className="button button-outline" onClick={onOpenOrders}>Détails de la commande <span>→</span></button>
           </div>
@@ -1908,14 +1940,31 @@ function OrdersPage({
   scoreAnalysis,
   scoreAnalysisError,
 }) {
-  const isBayaDemo = selectedOrder.fundingModel === 'baya_demo';
+  const isOfferOrder = hasOffer(selectedOrder);
   const currentLotProof = selectedOrder.proof?.productionLotNumber === selectedOrder.currentLotNumber
     ? selectedOrder.proof
     : null;
-  const activeProof = isBayaDemo ? currentLotProof : selectedOrder.proof;
+  const activeProof = isOfferOrder ? currentLotProof : selectedOrder.proof;
   const awaitingReview = activeProof?.status === 'pending_review';
   const isFinished = selectedOrder.status === 'Terminée';
   const orderSteps = stepsForOrder(selectedOrder);
+  const productionLots = selectedOrder.productionLots.length
+    ? selectedOrder.productionLots
+    : (selectedOrder.offer?.montants_par_lot ?? []).map((lot) => ({
+      lotNumber: lot.lot,
+      quantity: lot.quantite,
+      payoutAmount: numeric(lot.remuneration_a_validation),
+      materialsAmount: numeric(lot.matieres_totales),
+      materialsAtMidLot: numeric(lot.matieres_a_mi_lot),
+      materialsAtApproval: numeric(lot.matieres_a_approbation),
+      status: 'awaiting',
+      materialsReleased: false,
+      supplierDeliveryConfirmed: false,
+    }));
+  const activeLot = productionLots.find((lot) => lot.lotNumber === selectedOrder.currentLotNumber);
+  const needsMidLotProof = isOfferOrder
+    && numeric(activeLot?.materialsAtMidLot) > 0
+    && !(activeProof?.proofType === 'mid_lot' && activeProof.status === 'approved');
   return (
     <>
       <section className="welcome-row inner-welcome">
@@ -1939,39 +1988,40 @@ function OrdersPage({
             <span className={`pill ${selectedOrder.status === 'Terminée' ? 'pill-done' : 'pill-progress'}`}><i /> {selectedOrder.status}</span>
           </div>
           <div className="detail-meta">
-            {isBayaDemo && <span>Boutique<strong>{selectedOrder.buyerName}</strong></span>}
+            {isOfferOrder && <span>Boutique<strong>{selectedOrder.buyerName}</strong></span>}
             <span>Fournisseur<strong>{selectedOrder.supplier}</strong></span>
             <span>Type d’article<strong>{selectedOrder.itemType || 'Non précisé'}</strong></span>
             <span>Quantité attendue<strong>{selectedOrder.expectedQuantity ?? 'Non précisée'}</strong></span>
             <span>Livraison prévue<strong>{selectedOrder.date}</strong></span>
             <span>Arboun déclaré<strong>{money(selectedOrder.deposit)}</strong></span>
           </div>
-          {isBayaDemo && <div className="baya-financial-summary">
-            <span>Commande <strong>{money(selectedOrder.amount)}</strong></span>
-            <span>Matières · 4 lots <strong>{money(3000)}</strong></span>
-            <span>Coût du financement <strong>{money(selectedOrder.financingCost)}</strong></span>
-            <span>Net pour Baya <strong>{money(selectedOrder.sellerNetAmount)}</strong></span>
+          {isOfferOrder && <div className="baya-financial-summary">
+            <span>Commande <strong>{money(selectedOrder.offer?.montant_commande ?? selectedOrder.amount)}</strong></span>
+            <span>Matières · {offerLotCount(selectedOrder)} lots <strong>{money(selectedOrder.offer?.cout_matieres ?? selectedOrder.materialsCost)}</strong></span>
+            <span>Coût du financement <strong>{money(selectedOrder.offer?.cout_financement ?? selectedOrder.financingCost)}</strong></span>
+            <span>Net artisane <strong>{money(selectedOrder.offer?.net_artisane ?? selectedOrder.sellerNetAmount)}</strong></span>
           </div>}
-          {isBayaDemo && <ScoreAnalysis analysis={scoreAnalysis} error={scoreAnalysisError} audience="entrepreneur" />}
-          {isBayaDemo && <section className="baya-conditions" aria-label="Conditions avant tout versement">
+          {isOfferOrder && <ScoreAnalysis analysis={scoreAnalysis} error={scoreAnalysisError} audience="entrepreneur" />}
+          {isOfferOrder && <section className="baya-conditions" aria-label="Conditions avant tout versement">
             <div className="baya-conditions-heading">
               <div><strong>Trois conditions avant tout versement</strong><span>Un arboun bloqué seul ne déclenche aucun décaissement.</span></div>
-              <div className="baya-offer-amounts"><span>Coût <strong>{money(selectedOrder.financingCost)}</strong></span><span>Net Baya <strong>{money(selectedOrder.sellerNetAmount)}</strong></span></div>
+              <div className="baya-offer-amounts"><span>Coût <strong>{money(selectedOrder.offer?.cout_financement ?? selectedOrder.financingCost)}</strong></span><span>Net artisane <strong>{money(selectedOrder.offer?.net_artisane ?? selectedOrder.sellerNetAmount)}</strong></span></div>
             </div>
             <div className="baya-condition-list">
-              <div><span>1. Baya accepte l’offre</span><strong>{selectedOrder.offerAccepted ? 'Acceptée' : 'En attente'}</strong></div>
+              <div><span>1. L’artisane accepte l’offre</span><strong>{selectedOrder.offerAccepted ? 'Acceptée' : 'En attente'}</strong></div>
               <div><span>2. La boutique bloque l’arboun</span><strong>{selectedOrder.buyerArbounConfirmed ? 'Bloqué' : 'En attente'}</strong></div>
               <div><span>3. Le financeur approuve le dossier</span><strong>{selectedOrder.financeApproved ? 'Approuvé' : 'En attente'}</strong></div>
             </div>
             {!isFinished && <button
               className="button button-primary"
-              disabled={selectedOrder.offerAccepted}
+              disabled={selectedOrder.offerAccepted || selectedOrder.offer?.eligible !== true}
               onClick={() => onAcceptBayaOffer(selectedOrder.id)}
             >
-              {selectedOrder.offerAccepted ? 'Offre acceptée par Baya' : 'J’accepte l’offre de financement'}
+              {selectedOrder.offerAccepted ? 'Offre acceptée' : 'J’accepte l’offre de financement'}
             </button>}
+            {selectedOrder.offer?.eligible === false && <p className="form-error" role="status">{selectedOrder.offer.raisons?.[0] || 'Cette commande ne dispose pas d’une offre éligible.'} {selectedOrder.offer.conseil}</p>}
           </section>}
-          {!isBayaDemo && <div className="detail-progress"><div className="order-progress-copy"><span>Progression du financement</span><strong>{progress}%</strong></div><div className="progress-track"><span style={{ width: `${progress}%` }} /></div></div>}
+          {!isOfferOrder && <div className="detail-progress"><div className="order-progress-copy"><span>Progression du financement</span><strong>{progress}%</strong></div><div className="progress-track"><span style={{ width: `${progress}%` }} /></div></div>}
           <div className="detail-steps">
             {orderSteps.map((step, index) => {
               const isComplete = isStepComplete(selectedOrder, index);
@@ -1983,16 +2033,16 @@ function OrdersPage({
               </div>;
             })}
           </div>
-          {isBayaDemo && selectedOrder.productionLots.length > 0 && <div className="production-lots">
-            <strong>Production en quatre lots</strong>
-            {selectedOrder.productionLots.map((lot) => (
+          {isOfferOrder && productionLots.length > 0 && <div className="production-lots">
+            <strong>Production en {offerLotCount(selectedOrder)} lots</strong>
+            {productionLots.map((lot) => (
               <div key={lot.lotNumber}>
                 <div className="production-lot-row">
-                  <span>Lot {lot.lotNumber} · {lot.quantity} sacs · {money(lot.payoutAmount)} à Baya</span>
+                  <span>Lot {lot.lotNumber}/{offerLotCount(selectedOrder)} · {lot.quantity} articles · {money(lot.payoutAmount)} à l’artisane</span>
                   <span>{lot.status === 'approved'
                     ? lot.decisionType === 'demo_advance'
                       ? 'Approuvé · avance de démonstration'
-                      : 'Approuvé · 150 DT versés'
+                      : `Approuvé · ${money(lot.payoutAmount)} versés`
                     : lot.status === 'pending_review'
                       ? 'À vérifier'
                       : lot.status === 'rejected'
@@ -2003,7 +2053,7 @@ function OrdersPage({
                   <small>{lot.supplierDeliveryConfirmed
                     ? 'Livraison des matières confirmée par le fournisseur'
                     : lot.materialsReleased
-                      ? '750 DT versés · livraison à confirmer'
+                      ? `${money(lot.materialsAmount)} versés · livraison à confirmer`
                       : 'Matières en attente'}</small>
                 </div>
                 {lot.materialsReleased && <div className="supplier-delivery-tools">
@@ -2034,8 +2084,8 @@ function OrdersPage({
               </div>
             ))}
           </div>}
-          {isBayaDemo && <div className="shop-link-panel">
-            <div><strong>Lien de confirmation boutique</strong><span>Le lien correspond à l’étape disponible : arboun, puis réception après validation des quatre lots. Chaque lien est unique et expire après 24 h ; en créer un nouveau révoque les précédents.</span></div>
+          {isOfferOrder && <div className="shop-link-panel">
+            <div><strong>Lien de confirmation boutique</strong><span>Le lien correspond à l’étape disponible : arboun, puis réception après validation des lots prévus. Chaque lien est unique et expire après 24 h ; en créer un nouveau révoque les précédents.</span></div>
             <button
               className="button button-outline"
               disabled={isFinished}
@@ -2057,32 +2107,32 @@ function OrdersPage({
               <button className="button button-outline" onClick={onCopyShopLink}>Copier</button>
             </div>}
           </div>}
-          {isBayaDemo && !isFinished && selectedOrder.stage === 0 && <div className="proof-box">
+          {isOfferOrder && !isFinished && selectedOrder.stage === 0 && <div className="proof-box">
             <div className="proof-symbol">◷</div>
-            <div className="proof-copy"><strong>Financement en attente des trois conditions</strong><span>Les 750 DT du lot 1 seront versés au fournisseur uniquement après acceptation de Baya, blocage de l’arboun et approbation du financeur.</span></div>
+            <div className="proof-copy"><strong>Financement en attente des trois conditions</strong><span>Les {money(selectedOrder.offer?.montants_par_lot?.[0]?.matieres_a_approbation ?? 0)} de matières seront versés au fournisseur uniquement après acceptation de l’offre, blocage de l’arboun et approbation du financeur.</span></div>
           </div>}
-          {isBayaDemo && !isFinished && selectedOrder.stage === 2 && <div className="proof-box">
+          {isOfferOrder && !isFinished && selectedOrder.stage === 2 && <div className="proof-box">
             <div className="proof-symbol">◷</div>
-            <div className="proof-copy"><strong>En attente de la réception boutique</strong><span>La confirmation sur le lien public débloquera le solde simulé de 675 DT.</span></div>
+            <div className="proof-copy"><strong>En attente de la réception boutique</strong><span>La confirmation sur le lien public débloquera le solde simulé de {money(selectedOrder.offer?.solde ?? 0)}.</span></div>
           </div>}
-          {!isFinished && (!isBayaDemo || selectedOrder.stage === 1) && (
+          {!isFinished && (!isOfferOrder || selectedOrder.stage === 1) && (
             <div className="proof-box">
               {awaitingReview ? <>
                 <div className="proof-symbol">◷</div>
-                <div className="proof-copy"><strong>{isBayaDemo ? `Photo du lot ${selectedOrder.currentLotNumber}/4 — en attente de vérification` : 'Preuve enregistrée — en attente de vérification'}</strong><span>{activeProof.name} · Une personne habilitée devra examiner ce document.</span></div>
+                <div className="proof-copy"><strong>{isOfferOrder ? `Photo du lot ${selectedOrder.currentLotNumber}/${offerLotCount(selectedOrder)} — en attente de vérification` : 'Preuve enregistrée — en attente de vérification'}</strong><span>{activeProof.name} · Une personne habilitée devra examiner ce document.</span></div>
                 <button className="button button-outline" onClick={() => onDownloadProof(activeProof)}>Télécharger <span>↓</span></button>
-                {!isBayaDemo && <button className="button button-outline" onClick={onUpload}>Ajouter une photo <span>↑</span></button>}
+                {!isOfferOrder && <button className="button button-outline" onClick={onUpload}>Ajouter une photo <span>↑</span></button>}
                 {proofError && <p className="form-error" role="alert">{proofError}</p>}
                 <p className="demo-disclaimer">Une personne financeuse doit examiner la preuve avant de débloquer l’étape suivante.</p>
               </> : activeProof?.status === 'rejected' ? <>
                 <div className="proof-symbol proof-rejected">!</div>
-                <div className="proof-copy"><strong>{isBayaDemo ? `Photo du lot ${selectedOrder.currentLotNumber}/4 refusée` : 'Preuve refusée'}</strong><span>{activeProof?.note || 'Ajoutez une nouvelle photo pour cette étape.'}</span></div>
-                <button className="button button-primary" onClick={onUpload}>{isBayaDemo ? 'Renvoyer la photo du lot' : 'Envoyer une nouvelle preuve'} <span>↑</span></button>
+                <div className="proof-copy"><strong>{isOfferOrder ? `Photo du lot ${selectedOrder.currentLotNumber}/${offerLotCount(selectedOrder)} refusée` : 'Preuve refusée'}</strong><span>{activeProof?.note || 'Ajoutez une nouvelle photo pour cette étape.'}</span></div>
+                <button className="button button-primary" onClick={onUpload}>{isOfferOrder ? 'Renvoyer la photo du lot' : 'Envoyer une nouvelle preuve'} <span>↑</span></button>
                 {proofError && <p className="form-error" role="alert">{proofError}</p>}
               </> : <>
                 <div className="proof-symbol">▧</div>
-                <div className="proof-copy"><strong>{isBayaDemo ? `Documenter le lot ${selectedOrder.currentLotNumber}/4` : selectedOrder.status === 'À étudier' ? 'Joindre un justificatif' : 'Documenter une étape'}</strong><span>{isBayaDemo ? `Une photo pour les 25 sacs du lot, avant le versement simulé de ${money(150)}.` : selectedOrder.status === 'À étudier' ? 'Ajoutez une photo pour compléter votre dossier en attente d’étude.' : 'Ajoutez une photo de votre lot pour documenter l’avancement.'}</span></div>
-                <button className="button button-primary" onClick={onUpload}>{isBayaDemo ? 'Ajouter la photo du lot' : 'Ajouter une preuve'} <span>↑</span></button>
+                <div className="proof-copy"><strong>{isOfferOrder ? `${needsMidLotProof ? 'Photo de mi-lot' : 'Documenter le lot'} ${selectedOrder.currentLotNumber}/${offerLotCount(selectedOrder)}` : selectedOrder.status === 'À étudier' ? 'Joindre un justificatif' : 'Documenter une étape'}</strong><span>{isOfferOrder ? needsMidLotProof ? `Joignez la preuve de mi-lot pour débloquer ${money(activeLot?.materialsAtMidLot)} de matières.` : `Une photo pour les ${activeLot?.quantity ?? selectedOrder.expectedQuantity} articles du lot, avant le versement simulé de ${money(activeLot?.payoutAmount ?? 0)}.` : selectedOrder.status === 'À étudier' ? 'Ajoutez une photo pour compléter votre dossier en attente d’étude.' : 'Ajoutez une photo de votre lot pour documenter l’avancement.'}</span></div>
+                <button className="button button-primary" onClick={onUpload}>{isOfferOrder ? 'Ajouter la photo du lot' : 'Ajouter une preuve'} <span>↑</span></button>
                 {proofError && <p className="form-error" role="alert">{proofError}</p>}
               </>}
             </div>
