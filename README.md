@@ -105,7 +105,9 @@ Sur un processeur sans carte graphique, une réponse de `qwen3.5:9b` peut prendr
 ### Voix (question et réponse orales)
 Sur la page « Assistant IA », le bouton 🎤 enregistre la question (Français ou Derja / عربي) ; l’enregistrement s’arrête seul après un silence et la question part toute seule. Le bouton 🔊 lit la réponse, et une question posée à la voix est lue automatiquement.
 
-Transcription : si Whisper est installé sur le backend, l’audio (WAV 16 kHz mono, converti dans le navigateur) est transcrit localement par `POST /api/assistant/transcribe?lang=ar|fr` (jeton requis, 90 s maximum), avec un vocabulaire derja / Arboun en amorce ; la voix ne quitte pas la machine. Sinon, le navigateur utilise la reconnaissance de Chrome ou Edge (audio envoyé à Google ou Microsoft, et derja mal reconnue). Installer Whisper (Windows, version processeur) :
+Transcription (recommandé pour la derja) : lancer le service Python faster-whisper décrit dans [`voice-service/README.md`](voice-service/README.md) (`pip install -r requirements.txt`, puis `uvicorn app:app --host 127.0.0.1 --port 8001`) et renseigner `WHISPER_URL` dans `.env`. Le micro envoie l’audio à `POST /api/voice/transcribe` (jeton requis), qui le transmet à ce service (modèle medium par défaut, `language="ar"` ; amorce derja optionnelle, voir les essais). Si le service est arrêté, repli sur whisper.cpp ci-dessous. Résultats : [`docs/VOICE-TESTS.md`](docs/VOICE-TESTS.md).
+
+Secours whisper.cpp : si Whisper est installé sur le backend, l’audio (WAV 16 kHz mono, converti dans le navigateur) est transcrit localement par `POST /api/assistant/transcribe?lang=ar|fr` (jeton requis, 90 s maximum), avec un vocabulaire derja / Arboun en amorce ; la voix ne quitte pas la machine. Sinon, le navigateur utilise la reconnaissance de Chrome ou Edge (audio envoyé à Google ou Microsoft, et derja mal reconnue). Installer Whisper (Windows, version processeur) :
 
 ```bash
 mkdir -p backend/tools/whisper && cd backend/tools/whisper
@@ -116,7 +118,7 @@ curl -L -O https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-
 
 Autres emplacements : `WHISPER_PATH`, `WHISPER_MODEL`, `WHISPER_THREADS`. `GET /api/assistant/status` indique `serverTranscription`.
 
-Lecture : voix du navigateur si elle existe (Edge propose des voix tunisiennes), sinon voix arabe locale Piper servie par `POST /api/assistant/speech` (jeton requis, renvoie un WAV). La derja en lettres latines n’est lisible par aucune voix : le bouton lit alors la version française. Installer Piper sur la machine du backend (Windows) :
+Lecture : voix du navigateur si elle existe, choisie dans l’ordre ar-TN, puis ar-SA, puis toute voix arabe pour une réponse en arabe ou en derja (Edge propose des voix tunisiennes), sinon voix arabe locale Piper servie par `POST /api/assistant/speech` (jeton requis, renvoie un WAV). La derja en lettres latines n’est lisible par aucune voix : le bouton lit alors la version française. Installer Piper sur la machine du backend (Windows) :
 
 ```bash
 mkdir -p backend/tools/piper/voices && cd backend/tools

@@ -291,3 +291,19 @@ test('POST /api/assistant valide la question et limite le débit', async () => {
   }
   assert.equal(last.statusCode, 429);
 });
+
+test('lecture vocale : une réponse en derja latine est réécrite en derja en lettres arabes, montants vérifiés', async () => {
+  const { llm, calls } = stagedLlm({ answer: 'x', translations: ['تاخو 675 DT بعد ما البوتيك تأكّد [1].'] });
+  const handlers = createAssistantHandlers({ db: fakeDb, logger: silent, getRetriever: () => createRetriever({ logger: silent }), getLlm: () => llm });
+  const ok = fakeRes();
+  await handlers.speechText({ userId: 20, body: { text: 'Vous recevez 675 DT après la confirmation de la boutique [1].' } }, ok);
+  assert.equal(ok.statusCode, 200);
+  assert.match(ok.body.text, /675 DT/);
+  assert.match(calls.translation[0][0].content, /lettres arabes/);
+
+  const { llm: wrong } = stagedLlm({ answer: 'x', translations: ['تاخو 500 DT [1].'] });
+  const refused = fakeRes();
+  await createAssistantHandlers({ db: fakeDb, logger: silent, getRetriever: () => createRetriever({ logger: silent }), getLlm: () => wrong })
+    .speechText({ userId: 21, body: { text: 'Vous recevez 675 DT [1].' } }, refused);
+  assert.equal(refused.statusCode, 422, 'un montant modifié n’est jamais lu à voix haute');
+});

@@ -16,6 +16,7 @@ const { createRetriever } = require('./rag');
 const { createAssistantHandlers } = require('./assistant');
 const { createTtsService, createSpeechHandler } = require('./tts');
 const { createSttService, createTranscribeHandler, MAX_AUDIO_BYTES } = require('./stt');
+const { createVoiceService, createVoiceTranscribeHandler } = require('./voiceTranscribe');
 const { createAuditLogger, createAuditListHandler } = require('./audit');
 const { createAdminHandlers } = require('./admin');
 const { createDisputeHandlers, disputeCountsByOrder, DISPUTE_REASONS } = require('./disputes');
@@ -35,6 +36,8 @@ app.locals.analyzeOrderDocument = createOrderDocumentAnalyzer();
 app.locals.assistantLlm = createLlmService();
 app.locals.assistantTts = createTtsService();
 app.locals.assistantStt = createSttService();
+// Voix → texte : service local faster-whisper (WHISPER_URL), repli sur whisper.cpp.
+app.locals.voiceService = createVoiceService({ fallbackStt: app.locals.assistantStt });
 // Journal d'audit des actions sensibles (étape 22 du plan).
 const audit = createAuditLogger({ db });
 app.use(cors());
@@ -703,7 +706,7 @@ const assistant = createAssistantHandlers({
   db,
   getLlm: () => app.locals.assistantLlm,
   getTts: () => app.locals.assistantTts,
-  getStt: () => app.locals.assistantStt,
+  getStt: () => app.locals.voiceService,
   getRetriever: () => {
     if (!assistantRetriever) assistantRetriever = createRetriever({ llm: app.locals.assistantLlm });
     return assistantRetriever;
@@ -711,6 +714,8 @@ const assistant = createAssistantHandlers({
 });
 app.get('/api/assistant/status', requireAuth, asyncRoute(assistant.status));
 app.post('/api/assistant', requireAuth, asyncRoute(assistant.ask));
+// Réponse en derja latine → derja en lettres arabes, pour la lecture par une voix tunisienne.
+app.post('/api/assistant/speech-text', requireAuth, asyncRoute(assistant.speechText));
 // Lecture vocale arabe / derja par Piper (local) quand le navigateur n'a pas de voix arabe.
 app.post('/api/assistant/speech', requireAuth, asyncRoute(createSpeechHandler({ getTts: () => app.locals.assistantTts })));
 // Question vocale : transcription locale par Whisper (la voix ne quitte pas le serveur).
@@ -719,6 +724,14 @@ app.post(
   requireAuth,
   express.raw({ type: ['audio/wav', 'audio/wave', 'audio/x-wav'], limit: MAX_AUDIO_BYTES }),
   asyncRoute(createTranscribeHandler({ getStt: () => app.locals.assistantStt })),
+);
+
+// Question vocale (derja, arabe, français) : audio du micro → service faster-whisper local.
+app.post(
+  '/api/voice/transcribe',
+  requireAuth,
+  express.raw({ type: ['audio/*', 'application/octet-stream'], limit: '10mb' }),
+  asyncRoute(createVoiceTranscribeHandler({ getVoice: () => app.locals.voiceService })),
 );
 
 // Administration : rôles et journal d'audit (rôle admin uniquement).
