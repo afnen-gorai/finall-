@@ -1,4 +1,4 @@
-// Synthèse vocale locale (Piper) pour lire les réponses arabes / derja quand le navigateur
+// Synthèse vocale locale (Piper) pour lire les réponses arabes quand le navigateur
 // n'a pas de voix arabe. Tout reste sur la machine du backend : aucun service externe.
 
 const fs = require('fs');

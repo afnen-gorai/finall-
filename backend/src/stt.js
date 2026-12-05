@@ -11,7 +11,7 @@ const TOOLS_DIR = path.join(__dirname, '..', 'tools', 'whisper');
 const MAX_AUDIO_BYTES = 3 * 1024 * 1024; // ~90 s de WAV 16 kHz mono
 const TIMEOUT_MS = 60000;
 
-// Pas d'amorce de vocabulaire : à l'essai, elle dégradait la transcription de la derja.
+// Pas d'amorce de vocabulaire : à l'essai, elle dégradait la transcription.
 // Contexte audio réduit (1 unité = 20 ms, 1500 = 30 s) : ~2x plus rapide, mais il dégrade la transcription
 // d'une vraie voix au micro. Il n'est donc PAS utilisé par défaut (WHISPER_FAST_CONTEXT=true pour l'activer).
 const audioContextFor = (wav) => {

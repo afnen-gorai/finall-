@@ -10,25 +10,21 @@ const edge = [
 ];
 const chromeWindowsFr = [voice('Microsoft Hortense - French (France)', 'fr-FR'), voice('Google français', 'fr-FR')];
 
-test('la voix suit la langue : derja → ar-TN, arabe → ar-SA, français → fr-FR', () => {
-  assert.equal(pickVoice(edge, 'derja').lang, 'ar-TN');
+test('la voix suit la langue : arabe → ar-SA, français → fr-FR', () => {
   assert.equal(pickVoice(edge, 'ar').lang, 'ar-SA');
   assert.equal(pickVoice(edge, 'fr').lang, 'fr-FR');
-  assert.equal(pickVoice([voice('X', 'ar-SA')], 'derja').lang, 'ar-SA', 'derja sans voix tunisienne : repli ar-SA');
-  assert.equal(pickVoice(chromeWindowsFr, 'derja'), null);
+  assert.equal(pickVoice([voice('X', 'ar-TN')], 'ar').lang, 'ar-TN', 'arabe sans voix saoudienne : repli sur toute voix arabe');
+  assert.equal(pickVoice(chromeWindowsFr, 'ar'), null);
 });
 
 test('« Écouter » n’apparaît que si une voix peut lire la réponse', () => {
-  // Navigateur avec voix arabe : affiché pour l'arabe et la derja.
-  assert.equal(canReadAloud({ language: 'derja_ar', content: 'العربون', voices: edge }), true);
+  // Navigateur avec voix arabe : affiché pour l'arabe.
+  assert.equal(canReadAloud({ language: 'ar', content: 'العربون', voices: edge }), true);
   // Sans voix « ar » dans le navigateur ni voix du serveur : pas de bouton pour une réponse arabe.
-  assert.equal(canReadAloud({ language: 'derja_ar', content: 'العربون', voices: chromeWindowsFr }), false);
+  assert.equal(canReadAloud({ language: 'ar', content: 'العربون', voices: chromeWindowsFr }), false);
   assert.equal(canReadAloud({ language: 'ar', content: 'نعم', voices: [] }), false);
   // … sauf si la voix arabe locale du serveur (Piper) est installée.
-  assert.equal(canReadAloud({ language: 'derja_ar', content: 'العربون', voices: chromeWindowsFr, serverArabic: true }), true);
-  // Derja latine : lue en derja si une voix arabe existe, sinon en français.
-  assert.equal(canReadAloud({ language: 'derja', content: 'el arboun', voices: chromeWindowsFr }), true);
-  assert.equal(canReadAloud({ language: 'derja', content: 'el arboun', voices: [] }), false);
+  assert.equal(canReadAloud({ language: 'ar', content: 'العربون', voices: chromeWindowsFr, serverArabic: true }), true);
   // Français.
   assert.equal(canReadAloud({ language: 'fr', content: 'Bonjour', voices: chromeWindowsFr }), true);
   assert.equal(canReadAloud({ language: 'fr', content: 'Bonjour', voices: [] }), false);

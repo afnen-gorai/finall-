@@ -9,7 +9,7 @@ Sur la page d'accueil, « Créer mon compte » ouvre l'inscription (e-mail et mo
 - « Mon passeport » : les commandes terminées et leurs faits vérifiables.
 - « Mon portefeuille » : le suivi en lecture seule des paiements simulés.
 - « Historique » : le journal des opérations avec des reçus imprimables.
-- « Assistant IA » : ce chat, en français, arabe ou derja, à l'écrit ou à la voix.
+- « Assistant IA » : ce chat, en français ou en arabe, à l'écrit ou à la voix.
 
 ## Demander un financement (nouvelle commande)
 Le bouton « Financer une commande » ouvre le formulaire « Nouveau projet ». On y saisit la commande : titre, type d'article, quantité, prix unitaire, montant, coût des matières, acheteur et dates. Le coût des matières permet de calculer une offre. Pour aller plus vite, on peut photographier le bon de commande : après un consentement explicite, l'image est lue par l'IA (Gemini) pour pré-remplir les champs, qui restent modifiables. La quantité, le prix, le montant et les dates sont contrôlés. Si la lecture échoue ou si l'on refuse l'envoi, la saisie manuelle reste disponible.

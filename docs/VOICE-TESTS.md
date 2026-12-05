@@ -7,6 +7,9 @@ Service : `voice-service/` (faster-whisper 1.2.1, `language="ar"`, `beam_size=5`
 > prononcées par la voix de synthèse Piper `ar_JO-kareem` (accent jordanien). Les résultats doivent être confirmés
 > avec de vrais locuteurs tunisiens (voix d'hommes et de femmes, différentes régions).
 
+> **Note.** Ces mesures datent de la version à 4 langues de réponse. Depuis, l'assistant ne répond plus qu'en français ou
+> en arabe standard : une question en derja est comprise, mais la réponse est en arabe. L'amorce et `WHISPER_PROMPT` ont été retirés.
+
 ## Phrases testées
 
 | # | Phrase dite | Durée |
@@ -35,8 +38,7 @@ tableau 2) : **4,6 à 4,8 s** par phrase avec medium sans amorce.
   (+1 s sur large-v3, jusqu'à 2x sur medium). Hypothèse : amorce en lettres latines alors que la sortie est en lettres arabes.
 - **large-v3 dépasse 5 s par phrase** sur processeur (7,6 à 9,2 s), sans meilleure transcription que medium sur ces phrases.
 
-**Décision** : `medium`, **sans amorce** par défaut (`WHISPER_MODEL=medium`, `WHISPER_PROMPT` vide).
-L'amorce reste activable (`WHISPER_PROMPT=derja`) pour la tester sur de vraies voix tunisiennes.
+**Décision** : `medium`, **sans amorce** (`WHISPER_MODEL=medium`). L'amorce a depuis été retirée du service.
 Sur carte graphique (bibliothèques CUDA installées, mémoire libre), large-v3 deviendrait rapide : à réévaluer.
 
 ## 2. Chaîne complète : micro → `/api/voice/transcribe` → Qwen 3.5 → réponse en derja
@@ -49,8 +51,8 @@ Audio envoyé à la route backend (jeton requis), puis texte transcrit envoyé �
 | P2 | وقتاش النخو الفلوس متاعي | derja_ar | « …150 DT لكل لوط مقبول (يعني 600 DT…)… و 675 DT وقت تسلّم البوتيك الكوموند… 1 275 DT » (12,3 s) | ✅ après correction (voir ci-dessous) |
 | P3 | كيفاش نبعث التصويرة متاع الوطيء؟ | derja_ar | « …« Mes commandes »… JPG, PNG أو WEBP أقل من 5 Mo… الممول هو إلّي يقرّر » (12,1 s) | ✅ formats, 5 Mo, décision du financeur |
 
-Lecture de la réponse : `/api/assistant/speech-text` réécrit une réponse en derja latine en lettres arabes
-(« تاخو 675 DT … بعد ما البوتيك تأكّد إلّي الكوموند وصلتها », 2,4 s, montants vérifiés) pour la voix ar-TN.
+Lecture de la réponse : la réponse est désormais en arabe standard, lue par une voix arabe (ar-SA d'abord). La route
+`/api/assistant/speech-text`, qui réécrivait la derja latine en lettres arabes, a été supprimée.
 
 ## Problèmes trouvés et corrigés pendant les essais
 
@@ -65,5 +67,5 @@ Lecture de la réponse : `/api/assistant/speech-text` réécrit une réponse en 
 ## À faire avec de vrais locuteurs
 
 - Rejouer P1–P3 et 10 questions libres avec 3 à 5 voix tunisiennes réelles (micro du PC portable, pièce normale).
-- Comparer medium et large-v3, avec et sans `WHISPER_PROMPT=derja`, et noter les résultats ici.
-- Vérifier la voix de lecture ar-TN dans Edge (Hedi ou Reem) et le repli ar-SA.
+- Comparer medium et large-v3 et noter les résultats ici.
+- Vérifier la voix de lecture ar-SA dans Edge et le repli sur une autre voix arabe.

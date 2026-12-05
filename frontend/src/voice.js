@@ -11,10 +11,10 @@ const Recognition = typeof window !== 'undefined' ? (window.SpeechRecognition ||
 export const canListen = Boolean(Recognition);
 export const canSpeak = typeof window !== 'undefined' && 'speechSynthesis' in window;
 
-// Langues proposées pour dicter : la derja parlée est transcrite en lettres arabes (ar-TN).
+// Langues proposées pour dicter : français ou arabe (ar-SA).
 export const LISTEN_LANGUAGES = [
   { code: 'fr-FR', label: 'Français' },
-  { code: 'ar-TN', label: 'Derja / عربي' },
+  { code: 'ar-SA', label: 'العربية' },
 ];
 
 export function startListening({ lang, onText, onEnd, onError }) {
@@ -180,18 +180,10 @@ const voicesReady = () => new Promise((resolve) => {
 });
 
 
-export const SPEECH_LABELS = { fr: 'français', ar: 'arabe', derja: 'derja' };
+export const SPEECH_LABELS = { fr: 'français', ar: 'arabe' };
 
-// Que lire, et avec quelle voix, selon la langue de la question (= langue de la réponse).
-// La derja en lettres latines (« 3 », « 7 », « 9 ») n'est lisible par aucune voix : on lit sa version
-// en lettres arabes (message.speechText, demandée au serveur), sinon la version française.
+// Que lire, et avec quelle voix, selon la langue de la réponse (arabe ou français).
 export function speechFor(message) {
-  if (message.language === 'derja') {
-    return message.speechText
-      ? { text: message.speechText, kind: 'derja' }
-      : { text: message.answerFr || message.content, kind: 'fr', fallback: true };
-  }
-  if (message.language === 'derja_ar') return { text: message.content, kind: 'derja' };
   if (message.language === 'ar') return { text: message.content, kind: 'ar' };
   if (/[؀-ۿ]/.test(message.content)) return { text: message.content, kind: 'ar' };
   return { text: message.content, kind: 'fr' };

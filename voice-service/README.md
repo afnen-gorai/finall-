@@ -36,7 +36,6 @@ Vérifier : http://127.0.0.1:8001/health. Dans `.env` (racine) : `WHISPER_URL=ht
 | `WHISPER_DEVICE` | `auto` | `cuda` (carte NVIDIA), `cpu`, ou `auto` (essaie la carte, sinon le processeur) |
 | `WHISPER_COMPUTE_TYPE` | `int8` (cpu) / `int8_float16` (cuda) | précision des calculs |
 | `WHISPER_THREADS` | automatique | cœurs du processeur utilisés |
-| `WHISPER_PROMPT` | vide (désactivée) | `derja` active l'amorce `chnowa, 9addech, n7eb, l'arboun…` ; autre valeur = amorce personnalisée. Aux essais, elle ne changeait aucune transcription et ralentissait |
 
 Sur carte NVIDIA, faster-whisper a besoin de cuBLAS 12 et cuDNN 9 (`pip install nvidia-cublas-cu12 nvidia-cudnn-cu12`) ;
 sans elles, `auto` bascule sur le processeur. Attention : Qwen occupe déjà la mémoire de la carte.

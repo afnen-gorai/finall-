@@ -22,13 +22,6 @@ COMPUTE_TYPE = os.getenv("WHISPER_COMPUTE_TYPE", "")  # vide = int8 (cpu) / int8
 CPU_THREADS = int(os.getenv("WHISPER_THREADS", "0"))  # 0 = choix automatique
 MAX_AUDIO_BYTES = 10 * 1024 * 1024
 
-# Amorce de vocabulaire derja. DÉSACTIVÉE par défaut : aux essais (docs/VOICE-TESTS.md), elle ne change
-# aucune transcription et ralentit (jusqu'à 2x sur medium). WHISPER_PROMPT=derja l'active ;
-# toute autre valeur sert d'amorce personnalisée.
-DEFAULT_DERJA_PROMPT = "chnowa, 9addech, n7eb, l'arboun, el commande, el lot, el boutique, flous, mta3i, barcha, behi"
-_prompt_setting = os.getenv("WHISPER_PROMPT", "").strip()
-DERJA_PROMPT = DEFAULT_DERJA_PROMPT if _prompt_setting.lower() == "derja" else _prompt_setting
-
 logging.basicConfig(level=logging.INFO, format="[voice] %(message)s")
 log = logging.getLogger("voice")
 
@@ -65,7 +58,6 @@ def health():
         "model": MODEL_NAME,
         "device": MODEL_DEVICE,
         "computeType": MODEL_COMPUTE,
-        "derjaPrompt": bool(DERJA_PROMPT),
     }
 
 
@@ -89,8 +81,6 @@ async def transcribe(audio: UploadFile = File(...), language: str = Form("ar")):
         segments, info = MODEL.transcribe(
             path,
             language=language,
-            # L'amorce derja ne sert qu'à l'arabe / derja.
-            initial_prompt=DERJA_PROMPT if (language == "ar" and DERJA_PROMPT) else None,
             beam_size=5,
             temperature=0.0,
             condition_on_previous_text=False,

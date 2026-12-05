@@ -968,7 +968,7 @@ function AuthenticatedApp() {
         <div className="sidebar-help">
           <div className="help-symbol">?</div>
           <strong>Besoin d’aide ?</strong>
-          <p>Posez vos questions en français, arabe ou derja.</p>
+          <p>Posez vos questions en français ou en arabe.</p>
           <button onClick={() => setActivePage('assistant')}>Ouvrir l’assistant <span>→</span></button>
         </div>
         <div className="profile-switch">

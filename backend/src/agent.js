@@ -76,8 +76,6 @@ function buildAgentPrompt({ question, language, data, passages, weather }) {
   const languageRule = {
     fr: 'Réponds en français simple.',
     ar: 'Réponds en arabe standard simple, en gardant les montants en chiffres et en DT.',
-    derja: 'Réponds en derja tunisienne simple, écrite en lettres latines (3 = ع, 7 = ح, 9 = ق), en gardant les montants en chiffres et en DT.',
-    derja_ar: 'Réponds en derja tunisienne simple, écrite en lettres arabes, en gardant les montants en chiffres et en DT.',
   }[language] || 'Réponds en français simple.';
   return `INSTRUCTION SYSTÈME
 ${SYSTEM_INSTRUCTION}
@@ -113,7 +111,7 @@ function prewrittenAnswer({ language, passages, simulation, agri }) {
   if (language === 'fr') {
     return `L’assistant IA ne peut pas rédiger de réponse pour le moment. ${agri && simulation ? `Votre dernière simulation : ${simulation.cause} ` : ''}Consultez les règles ${titles} ci-dessous, ou un conseiller.`;
   }
-  return `المساعد ما ينجّمش يكتب جواب توا. ${agri && simulation ? `آخر محاكاة متاعك : ${simulation.cause} ` : ''}شوف القواعد اللي تحت (${titles})، ولا اتّصل بمستشار.`;
+  return `لا يستطيع المساعد كتابة إجابة الآن. ${agri && simulation ? `آخر محاكاة لك : ${simulation.cause} ` : ''}راجع القواعد أدناه (${titles})، أو اتصل بمستشار.`;
 }
 
 function createAgentHandler({ db, getKnowledge, getLlm, logger = console }) {

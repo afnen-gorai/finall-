@@ -866,8 +866,6 @@ const assistant = createAssistantHandlers({
 });
 app.get('/api/assistant/status', requireAuth, asyncRoute(assistant.status));
 app.post('/api/assistant', requireAuth, asyncRoute(assistant.ask));
-// Réponse en derja latine → derja en lettres arabes, pour la lecture par une voix tunisienne.
-app.post('/api/assistant/speech-text', requireAuth, asyncRoute(assistant.speechText));
 // Lecture vocale arabe / derja par Piper (local) quand le navigateur n'a pas de voix arabe.
 app.post('/api/assistant/speech', requireAuth, asyncRoute(createSpeechHandler({ getTts: () => app.locals.assistantTts })));
 // Question vocale : transcription locale par Whisper (la voix ne quitte pas le serveur).

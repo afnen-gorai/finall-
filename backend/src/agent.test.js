@@ -100,8 +100,8 @@ test('la question arabe est traduite pour la recherche puis Qwen reçoit les pas
   assert.match(prompt, /pluie mesurée 51.5 mm/);
   assert.match(prompt, /Option B .* prime 2 %, coût total 400 DT/);
   assert.match(prompt, /Cause : Kairouan a reçu/);
-  assert.match(prompt, /derja tunisienne simple, écrite en lettres arabes/);
-  assert.equal(res.body.language, 'derja_ar');
+  assert.match(prompt, /arabe standard simple/);
+  assert.equal(res.body.language, 'ar');
   assert.equal(res.body.searchMode, 'traduit');
 });
 
@@ -137,12 +137,12 @@ test('question agricole sans simulation : aucune météo inventée', async () =>
   assert.match(prompt, /ANALYSE MÉTÉO\nNon demandée/);
 });
 
-test('les réponses en français, arabe et derja suivent la langue de la question', async () => {
+test('réponses en français ou en arabe standard ; une question en derja reçoit une réponse en arabe', async () => {
   for (const [question, language, languagePrompt] of [
     ['Combien coûte le financement ?', 'fr', 'français simple'],
     ['ماذا يحدث إذا لم تدفع البوتيك ؟', 'ar', 'arabe standard simple'],
-    ['chnowa el 3arboun w 9addech ?', 'derja', 'lettres latines'],
-    ['قدّاش العربون ؟', 'derja_ar', 'lettres arabes'],
+    ['chnowa el 3arboun w 9addech ?', 'ar', 'arabe standard simple'],
+    ['قدّاش العربون ؟', 'ar', 'arabe standard simple'],
   ]) {
     const res = fakeRes();
     let prompt;

@@ -1,7 +1,7 @@
 # L'assistant et le glossaire derja
 
 ## Ce que l'assistant peut faire
-L'assistant Arboun explique le fonctionnement de la plateforme, les étapes du dossier, les montants du scénario et l'état de vos commandes. Il répond en français, en arabe ou en derja tunisienne.
+L'assistant Arboun explique le fonctionnement de la plateforme, les étapes du dossier, les montants du scénario et l'état de vos commandes. Il répond en français ou en arabe.
 L'assistant ne décide jamais d'accorder un financement, ne modifie aucun montant et ne déclenche aucun paiement. Il n'accède pas directement à la base de données. Les litiges, les soupçons de fraude, les refus contestés et les questions sensibles sont transmis à un conseiller humain (le chargé de clientèle de l'institution).
 
 ## Glossaire derja / arabe / français

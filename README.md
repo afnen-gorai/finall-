@@ -80,13 +80,13 @@ Les tables `orders`, `shop_confirmation_links`, `order_proofs`, `order_productio
 - **Litiges** (`backend/src/disputes.js`, menu « Litiges ») : l’entrepreneuse signale un problème sur ses commandes (motif qualité, quantité, retard, paiement ou autre), le financeur peut aussi en signaler, et seul le financeur clôture (résolu ou rejeté, explication obligatoire). Notifications dans les deux sens. Le passeport compte les litiges ; sans la migration 015, il affiche « Non suivis » plutôt qu’un zéro. Les litiges ne modifient pas automatiquement le score acheteur. `npm run demo:reset` efface ceux de `ARB-BAYA-001`. Routes : `GET /api/disputes`, `POST /api/orders/:reference/disputes`, `POST /api/disputes/:disputeId/resolve`.
 
 ## Assistant IA (Qwen + Ollama + RAG)
-L’entrée « Assistant IA » du menu ouvre un chat qui répond en français, en arabe ou en derja tunisienne sur le parcours Arboun (arboun, lots, montants, preuves, passeport) et sur l’état des commandes de l’utilisateur connecté. Chaque réponse cite ses sources ; si les documents ne suffisent pas, l’assistant dit qu’il ne sait pas. Il ne décide d’aucun financement et ne déclenche aucun paiement.
+L’entrée « Assistant IA » du menu ouvre un chat qui répond en français ou en arabe sur le parcours Arboun (arboun, lots, montants, preuves, passeport) et sur l’état des commandes de l’utilisateur connecté. Chaque réponse cite ses sources ; si les documents ne suffisent pas, l’assistant dit qu’il ne sait pas. Il ne décide d’aucun financement et ne déclenche aucun paiement.
 
 Installation sur la machine qui lance le backend (Windows, macOS ou Linux) :
 
 ```bash
 # 1. Installer Ollama : https://ollama.com/download (il démarre tout seul en arrière-plan)
-ollama pull qwen3.5:9b          # ~6,6 Go, meilleur en derja ; machine modeste : qwen2.5:7b (~4,7 Go)
+ollama pull qwen3.5:9b          # ~6,6 Go, meilleur en arabe ; machine modeste : qwen2.5:7b (~4,7 Go)
 ollama pull nomic-embed-text    # optionnel, améliore la recherche
 ollama run qwen3.5:9b "Bonjour"  # test rapide (Ctrl+D pour quitter)
 ```
@@ -98,17 +98,17 @@ Fonctionnement :
 - `backend/knowledge/arboun.json` contient 26 passages vérifiés contre les règles du projet. `backend/src/knowledge.js` les recherche lexicalement avec BM25 et synonymes derja/arabe. Une question en arabe est traduite en français par Gemini avant la recherche ; si la traduction échoue, les passages des règles principales sont utilisés.
 - Le chat de l’interface appelle `POST /api/assistant/agent` (jeton Bearer requis). Le backend suit un ordre fixe : lit les commandes de l’entrepreneuse ou sa dernière simulation agricole, cherche au plus trois passages, ajoute les données météo déjà calculées si la question est agricole, puis fait un seul appel de rédaction à Qwen via Ollama. Le modèle ne calcule aucun montant et une réponse qui contient un chiffre absent du contexte vérifié est remplacée par un repli explicite. Sous chaque réponse, l’interface affiche les étapes, les passages consultés et « Réponse générée par IA ». `GET /api/assistant/status` indique si Ollama et le modèle sont disponibles. Limite : 12 questions par minute et par compte, 1 000 caractères par question.
 - `backend/src/rag.js` conserve également l’index BM25 des fiches Markdown utilisé par le chat conversationnel historique (`POST /api/assistant`).
-- Langue de réponse : celle de la question (français, derja en lettres latines, derja en lettres arabes, arabe). Pour la derja et l’arabe, la question est reformulée en français, le modèle répond en français à partir des sources, puis la réponse est traduite (exemples de derja dans `backend/src/assistant.js`). Une traduction qui change un montant, est tronquée ou contient des caractères parasites est refaite (3 essais) ; en dernier recours, l’assistant s’excuse dans la langue de la question et donne la réponse française. La réponse contient alors aussi `answerFr` et `translation` (`ok`, `ok_minor` ou `rejected`).
+- Langue de réponse : français pour une question en français, arabe standard sinon (une question en derja, en lettres latines ou arabes, est comprise et reçoit une réponse en arabe). Pour l’arabe, la question est reformulée en français, le modèle répond en français à partir des sources, puis la réponse est traduite en arabe standard (exemples dans `backend/src/assistant.js`). Une traduction qui change un montant, est tronquée ou contient des caractères parasites est refaite (3 essais) ; en dernier recours, l’assistant s’excuse dans la langue de la question et donne la réponse française. La réponse contient alors aussi `answerFr` et `translation` (`ok`, `ok_minor` ou `rejected`).
 - Si Ollama est éteint ou trop lent, la route ne plante pas : elle renvoie `mode: "sources_only"` avec les passages les plus pertinents, et l’interface affiche « Mode hors ligne ».
 
 Sur un processeur sans carte graphique, une réponse de `qwen3.5:9b` peut prendre 30 à 90 secondes : lancez une première question avant la démo pour charger le modèle en mémoire.
 
 ### Voix (question et réponse orales)
-Sur la page « Assistant IA », le bouton 🎤 enregistre la question (Français ou Derja / عربي) ; l’enregistrement s’arrête seul après un silence et la question part toute seule. Le bouton 🔊 lit la réponse, et une question posée à la voix est lue automatiquement.
+Sur la page « Assistant IA », le bouton 🎤 enregistre la question (Français ou العربية) ; l’enregistrement s’arrête seul après un silence et la question part toute seule. Le bouton 🔊 lit la réponse, et une question posée à la voix est lue automatiquement.
 
-Transcription (recommandé pour la derja) : lancer le service Python faster-whisper décrit dans [`voice-service/README.md`](voice-service/README.md) (`pip install -r requirements.txt`, puis `uvicorn app:app --host 127.0.0.1 --port 8001`) et renseigner `WHISPER_URL` dans `.env`. Le micro envoie l’audio à `POST /api/voice/transcribe` (jeton requis), qui le transmet à ce service (modèle medium par défaut, `language="ar"` ; amorce derja optionnelle, voir les essais). Si le service est arrêté, repli sur whisper.cpp ci-dessous. Résultats : [`docs/VOICE-TESTS.md`](docs/VOICE-TESTS.md).
+Transcription (recommandé pour l’arabe) : lancer le service Python faster-whisper décrit dans [`voice-service/README.md`](voice-service/README.md) (`pip install -r requirements.txt`, puis `uvicorn app:app --host 127.0.0.1 --port 8001`) et renseigner `WHISPER_URL` dans `.env`. Le micro envoie l’audio à `POST /api/voice/transcribe` (jeton requis), qui le transmet à ce service (modèle medium par défaut, `language="ar"`, sans amorce). Si le service est arrêté, repli sur whisper.cpp ci-dessous. Résultats : [`docs/VOICE-TESTS.md`](docs/VOICE-TESTS.md).
 
-Secours whisper.cpp : si Whisper est installé sur le backend, l’audio (WAV 16 kHz mono, converti dans le navigateur) est transcrit localement par `POST /api/assistant/transcribe?lang=ar|fr` (jeton requis, 90 s maximum), avec un vocabulaire derja / Arboun en amorce ; la voix ne quitte pas la machine. Sinon, le navigateur utilise la reconnaissance de Chrome ou Edge (audio envoyé à Google ou Microsoft, et derja mal reconnue). Installer Whisper (Windows, version processeur) :
+Secours whisper.cpp : si Whisper est installé sur le backend, l’audio (WAV 16 kHz mono, converti dans le navigateur) est transcrit localement par `POST /api/assistant/transcribe?lang=ar|fr` (jeton requis, 90 s maximum) ; la voix ne quitte pas la machine. Sinon, le navigateur utilise la reconnaissance de Chrome ou Edge (audio envoyé à Google ou Microsoft, et derja mal reconnue). Installer Whisper (Windows, version processeur) :
 
 ```bash
 mkdir -p backend/tools/whisper && cd backend/tools/whisper
@@ -119,7 +119,7 @@ curl -L -O https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-
 
 Autres emplacements : `WHISPER_PATH`, `WHISPER_MODEL`, `WHISPER_THREADS`. `GET /api/assistant/status` indique `serverTranscription`.
 
-Lecture : voix du navigateur si elle existe, choisie dans l’ordre ar-TN, puis ar-SA, puis toute voix arabe pour une réponse en arabe ou en derja (Edge propose des voix tunisiennes), sinon voix arabe locale Piper servie par `POST /api/assistant/speech` (jeton requis, renvoie un WAV). La derja en lettres latines n’est lisible par aucune voix : le bouton lit alors la version française. Installer Piper sur la machine du backend (Windows) :
+Lecture : voix du navigateur si elle existe, choisie dans l’ordre ar-SA, puis toute voix arabe pour une réponse en arabe, sinon voix arabe locale Piper servie par `POST /api/assistant/speech` (jeton requis, renvoie un WAV). Installer Piper sur la machine du backend (Windows) :
 
 ```bash
 mkdir -p backend/tools/piper/voices && cd backend/tools

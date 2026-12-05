@@ -27,7 +27,7 @@ const isLoopbackUrl = (value) => {
 function createLlmService({
   baseUrl = process.env.OLLAMA_URL || DEFAULT_URL,
   model = process.env.OLLAMA_MODEL || DEFAULT_MODEL,
-  // Modèle utilisé pour traduire les réponses en derja / arabe (par défaut, le même que model).
+  // Modèle utilisé pour traduire les réponses en arabe (par défaut, le même que model).
   translateModel = process.env.OLLAMA_TRANSLATE_MODEL || model,
   // Modèle de secours si le modèle demandé n'est pas (encore) installé dans Ollama. Vide = désactivé.
   fallbackModel = process.env.OLLAMA_FALLBACK_MODEL ?? '',

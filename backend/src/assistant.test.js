@@ -117,9 +117,10 @@ test('un modèle pas encore installé bascule sur le modèle de secours', async 
 
 test('la langue de la question est détectée', () => {
   assert.equal(detectLanguage('Combien coûte le financement ?'), 'fr');
-  assert.equal(detectLanguage('chnowa el 3arboun?'), 'derja');
-  assert.equal(detectLanguage('شنوّة العربون؟'), 'derja_ar');
-  assert.equal(detectLanguage('قدّاش باش نربح من الكوموند ؟'), 'derja_ar');
+  // La derja (lettres latines ou arabes) est comprise ; la réponse se fait en arabe standard.
+  assert.equal(detectLanguage('chnowa el 3arboun?'), 'ar');
+  assert.equal(detectLanguage('شنوّة العربون؟'), 'ar');
+  assert.equal(detectLanguage('قدّاش باش نربح من الكوموند ؟'), 'ar');
   assert.equal(detectLanguage('ماذا يحدث إذا لم تدفع البوتيك ؟'), 'ar');
 });
 
@@ -146,11 +147,11 @@ const stagedLlm = ({ question = 'Question reformulée ?', answer, translations }
   };
 };
 
-test('POST /api/assistant répond en derja via une traduction de la réponse française', async () => {
+test('POST /api/assistant comprend la derja latine et répond en arabe standard via une traduction', async () => {
   const { llm, calls } = stagedLlm({
     question: 'Quand vais-je recevoir les 675 DT ?',
     answer: 'Vous recevez 675 DT quand la boutique confirme la réception [1].',
-    translations: ['Takhou 675 DT ki el boutique tconfirmi el réception [1].'],
+    translations: ['تحصل على 675 DT عندما تؤكد البوتيك الاستلام [1].'],
   });
   const handlers = createAssistantHandlers({
     db: fakeDb, logger: silent, getRetriever: () => createRetriever({ logger: silent }), getLlm: () => llm,
@@ -158,14 +159,15 @@ test('POST /api/assistant répond en derja via une traduction de la réponse fra
   const res = fakeRes();
   await handlers.ask({ userId: 2, userRole: 'entrepreneur', body: { message: 'wa9tech nekhou el 675 DT ?' } }, res);
   assert.equal(res.statusCode, 200);
-  assert.equal(res.body.language, 'derja');
+  assert.equal(res.body.language, 'ar');
   assert.equal(res.body.translation, 'ok');
-  assert.match(res.body.answer, /^Takhou 675 DT/);
+  assert.match(res.body.answer, /^تحصل على 675 DT/);
   assert.match(res.body.answerFr, /^Vous recevez/);
   assert.equal(calls.question.length, 1, 'la question derja est reformulée en français');
   assert.match(calls.answer[0].at(-1).content, /En français : Quand vais-je recevoir les 675 DT/);
   assert.equal(calls.translation.length, 1);
-  assert.match(calls.translation[0][0].content, /derja tunisienne/);
+  assert.match(calls.translation[0][0].content, /arabe standard/);
+  assert.doesNotMatch(calls.translation[0][0].content, /derja/i);
   assert.ok(calls.translation[0].some((message) => message.role === 'assistant'), 'la traduction est guidée par des exemples');
 });
 
@@ -184,8 +186,8 @@ test('une traduction qui change un montant est réessayée, et le 2e essai corre
   assert.equal(res.body.answer, 'تربح 1 275 DT بالجملة [1].');
 });
 
-test('si aucune traduction n’est sûre, la réponse prévient en derja puis donne le français', async () => {
-  const { llm, calls } = stagedLlm({ answer: 'Baya gagne 1 275 DT [1].', translations: ['Baya terba7 850 DT [1].'] });
+test('si aucune traduction n’est sûre, la réponse prévient en arabe puis donne le français', async () => {
+  const { llm, calls } = stagedLlm({ answer: 'Baya gagne 1 275 DT [1].', translations: ['تربح 850 DT [1].'] });
   const handlers = createAssistantHandlers({
     db: fakeDb, logger: silent, getRetriever: () => createRetriever({ logger: silent }), getLlm: () => llm,
   });
@@ -193,21 +195,22 @@ test('si aucune traduction n’est sûre, la réponse prévient en derja puis do
   await handlers.ask({ userId: 4, userRole: 'entrepreneur', body: { message: '9addech nerba7 mel commande ?' } }, res);
   assert.equal(calls.translation.length, 3, '3 essais de traduction');
   assert.equal(res.body.translation, 'rejected');
-  assert.match(res.body.answer, /^Sme7li/);
+  assert.equal(res.body.language, 'ar');
+  assert.match(res.body.answer, /^عذرًا/);
   assert.match(res.body.answer, /1 275 DT/);
   assert.doesNotMatch(res.body.answer, /850/);
 });
 
-test('une question dictée en derja est traitée comme de la derja, avec les règles de transcription vocale', async () => {
+test('une question dictée en derja est comprise avec les règles de transcription vocale et reçoit une réponse en arabe', async () => {
   const { llm, calls } = stagedLlm({ question: 'Qu’est-ce que l’arboun ?', answer: 'L’arboun est de 450 DT [1].', translations: ['العربون هو 450 DT [1].'] });
   const handlers = createAssistantHandlers({
     db: fakeDb, logger: silent, getRetriever: () => createRetriever({ logger: silent }), getLlm: () => llm,
   });
   const res = fakeRes();
-  await handlers.ask({ userId: 6, userRole: 'entrepreneur', body: { message: 'شون هو موال عربوك', voice: 'ar-TN' } }, res);
-  assert.equal(res.body.language, 'derja_ar', 'sans le micro, ce texte serait pris pour de l’arabe standard');
+  await handlers.ask({ userId: 6, userRole: 'entrepreneur', body: { message: 'شون هو موال عربوك', voice: 'ar-SA' } }, res);
+  assert.equal(res.body.language, 'ar');
   assert.match(calls.question[0][0].content, /DICTÉE/);
-  assert.match(calls.translation[0][0].content, /derja tunisienne écrite en lettres arabes/);
+  assert.match(calls.translation[0][0].content, /arabe standard simple/);
 });
 
 test('une question dictée inaudible demande de répéter, sans inventer de réponse', async () => {
@@ -216,8 +219,8 @@ test('une question dictée inaudible demande de répéter, sans inventer de rép
     db: fakeDb, logger: silent, getRetriever: () => createRetriever({ logger: silent }), getLlm: () => llm,
   });
   const res = fakeRes();
-  await handlers.ask({ userId: 7, userRole: 'entrepreneur', body: { message: 'شادا في بولا عادة', voice: 'ar-TN' } }, res);
-  assert.match(res.body.answer, /ما فهمتكش/);
+  await handlers.ask({ userId: 7, userRole: 'entrepreneur', body: { message: 'شادا في بولا عادة', voice: 'ar-SA' } }, res);
+  assert.match(res.body.answer, /لم أفهم/);
   assert.equal(calls.answer.length, 0);
 });
 
@@ -290,20 +293,4 @@ test('POST /api/assistant valide la question et limite le débit', async () => {
     await handlers.ask({ userId: 4, userRole: 'finance', body: { message: 'arboun' } }, last);
   }
   assert.equal(last.statusCode, 429);
-});
-
-test('lecture vocale : une réponse en derja latine est réécrite en derja en lettres arabes, montants vérifiés', async () => {
-  const { llm, calls } = stagedLlm({ answer: 'x', translations: ['تاخو 675 DT بعد ما البوتيك تأكّد [1].'] });
-  const handlers = createAssistantHandlers({ db: fakeDb, logger: silent, getRetriever: () => createRetriever({ logger: silent }), getLlm: () => llm });
-  const ok = fakeRes();
-  await handlers.speechText({ userId: 20, body: { text: 'Vous recevez 675 DT après la confirmation de la boutique [1].' } }, ok);
-  assert.equal(ok.statusCode, 200);
-  assert.match(ok.body.text, /675 DT/);
-  assert.match(calls.translation[0][0].content, /lettres arabes/);
-
-  const { llm: wrong } = stagedLlm({ answer: 'x', translations: ['تاخو 500 DT [1].'] });
-  const refused = fakeRes();
-  await createAssistantHandlers({ db: fakeDb, logger: silent, getRetriever: () => createRetriever({ logger: silent }), getLlm: () => wrong })
-    .speechText({ userId: 21, body: { text: 'Vous recevez 675 DT [1].' } }, refused);
-  assert.equal(refused.statusCode, 422, 'un montant modifié n’est jamais lu à voix haute');
 });

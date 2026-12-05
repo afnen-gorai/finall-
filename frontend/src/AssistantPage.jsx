@@ -42,18 +42,6 @@ async function postAssistant(token, question) {
   return data;
 }
 
-// Réponse en derja latine → derja en lettres arabes, lisible par une voix tunisienne.
-async function fetchDerjaSpeechText(token, frenchAnswer) {
-  const response = await fetch('/api/assistant/speech-text', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-    body: JSON.stringify({ text: frenchAnswer }),
-  });
-  const data = await response.json().catch(() => ({}));
-  if (!response.ok || !data.text) throw new Error(data.error || 'Réécriture en derja impossible.');
-  return data.text;
-}
-
 // Voix arabe produite par le backend (Piper, local) quand le navigateur n'en a pas.
 async function fetchServerSpeech(token, text, lang) {
   const response = await fetch('/api/assistant/speech', {
@@ -92,7 +80,11 @@ export default function AssistantPage({ token, role }) {
   const [status, setStatus] = useState(null);
   const [listening, setListening] = useState(false);
   const [listenLang, setListenLang] = useState(() => {
-    try { return localStorage.getItem('arboun-assistant-voice-lang') || 'ar-TN'; } catch (_error) { return 'ar-TN'; }
+    try {
+      const saved = localStorage.getItem('arboun-assistant-voice-lang');
+      // Une ancienne préférence (ex. « ar-TN ») absente de la liste revient à l'arabe standard.
+      return LISTEN_LANGUAGES.some((language) => language.code === saved) ? saved : 'ar-SA';
+    } catch (_error) { return 'ar-SA'; }
   });
   const [speakingIndex, setSpeakingIndex] = useState(null);
   const [voices, setVoices] = useState([]);
@@ -129,25 +121,14 @@ export default function AssistantPage({ token, role }) {
 
   useEffect(() => () => { stopListeningRef.current?.(); stopSpeaking(); }, []);
 
-  const readAloud = async (message, index) => {
+  const readAloud = (message, index) => {
     if (speakingIndex === index) {
       stopSpeaking();
       setSpeakingIndex(null);
       return;
     }
     setSpeakingIndex(index);
-    let target = message;
-    // Derja en lettres latines : on demande une fois sa version en lettres arabes pour la voix tunisienne.
-    if (message.language === 'derja' && !message.speechText && message.answerFr) {
-      try {
-        const speechText = await fetchDerjaSpeechText(token, message.answerFr);
-        target = { ...message, speechText };
-        setMessages((current) => current.map((entry, position) => (position === index ? { ...entry, speechText } : entry)));
-      } catch (_error) {
-        // Lecture en français (indiquée sur le bouton) plutôt que rien.
-      }
-    }
-    speak(speechFor(target), {
+    speak(speechFor(message), {
       onEnd: () => setSpeakingIndex((current) => (current === index ? null : current)),
       onError: setError,
       onVoice: (name) => setVoiceNames((current) => ({ ...current, [index]: name })),
@@ -293,7 +274,7 @@ export default function AssistantPage({ token, role }) {
         <div>
           <div className="eyebrow">ASSISTANT ARBOUN</div>
           <h1>Posez vos questions</h1>
-          <p className="page-subtitle">Français, العربية ou derja. Les réponses viennent des documents Arboun ; l’assistant ne décide d’aucun financement ni paiement.</p>
+          <p className="page-subtitle">Français ou العربية. Les réponses viennent des documents Arboun ; l’assistant ne décide d’aucun financement ni paiement.</p>
         </div>
         <span className={`assistant-status ${status?.online && status?.modelInstalled ? 'online' : 'offline'}`}>
           <i /> {statusLabel}
@@ -305,7 +286,7 @@ export default function AssistantPage({ token, role }) {
           {messages.length === 0 && (
             <div className="assistant-empty">
               <div className="empty-symbol">؟</div>
-              <strong>Aslema ! Comment puis-je vous aider ?</strong>
+              <strong>Bonjour ! Comment puis-je vous aider ?</strong>
               <p>Essayez une de ces questions :</p>
               <div className="assistant-suggestions">
                 {(SUGGESTIONS[role] || SUGGESTIONS.entrepreneur).map((suggestion) => (
@@ -346,8 +327,7 @@ export default function AssistantPage({ token, role }) {
                   {speakingIndex === index ? '■ Arrêter' : '🔊 Écouter'}
                   {speakingIndex !== index && (() => {
                     const { kind, fallback } = speechFor(message);
-                    const pending = message.language === 'derja' && !message.speechText;
-                    return <small> ({pending ? 'derja' : fallback ? 'en français' : SPEECH_LABELS[kind]})</small>;
+                    return <small> ({fallback ? 'en français' : SPEECH_LABELS[kind]})</small>;
                   })()}
                 </button>
               )}
@@ -412,7 +392,7 @@ export default function AssistantPage({ token, role }) {
             maxLength={1000}
             value={draft}
             readOnly={listening || transcribing}
-            placeholder={transcribing ? 'Transcription… / نكتب في كلامك…' : listening ? 'Je vous écoute… cliquez sur « ■ Arrêter » quand vous avez fini / احكي، ووقت توفى اضغط على « ■ »' : 'Écrivez ou dictez votre question… / اكتب سؤالك… / Ekteb so2alek…'}
+            placeholder={transcribing ? 'Transcription… / جارٍ تحويل الكلام إلى نص…' : listening ? 'Je vous écoute… cliquez sur « ■ Arrêter » quand vous avez fini / تحدّث، ثم اضغط على « ■ » عند الانتهاء' : 'Écrivez ou dictez votre question… / اكتب سؤالك…'}
             onChange={(event) => {
               setDraft(event.target.value);
               if (!event.target.value.trim()) setPendingVoice(null);
@@ -425,7 +405,7 @@ export default function AssistantPage({ token, role }) {
             }}
           />
           {pendingVoice && draft.trim() && !listening && (
-            <p className="assistant-voice-hint" dir="auto">Texte dicté : relisez-le et corrigez-le si besoin, puis « Envoyer ». · راجع الكلام قبل ما تبعث.</p>
+            <p className="assistant-voice-hint" dir="auto">Texte dicté : relisez-le et corrigez-le si besoin, puis « Envoyer ». · راجع النص قبل الإرسال.</p>
           )}
           <div className="assistant-actions">
             {messages.length > 0 && (
