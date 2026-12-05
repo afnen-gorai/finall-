@@ -190,6 +190,7 @@ function AuthenticatedApp() {
   const [isReadingOrderDocument, setIsReadingOrderDocument] = useState(false);
   const [orderDocumentError, setOrderDocumentError] = useState('');
   const [orderDocumentReadComplete, setOrderDocumentReadComplete] = useState(false);
+  const [orderDocumentProofToken, setOrderDocumentProofToken] = useState('');
   const [orderDraft, setOrderDraft] = useState(emptyOrderDraft);
   const [isProofConsentOpen, setIsProofConsentOpen] = useState(false);
   const [proofVisionConsent, setProofVisionConsent] = useState(false);
@@ -459,6 +460,7 @@ function AuthenticatedApp() {
     setFormError('');
     setOrderDocumentError('');
     setOrderDocumentReadComplete(false);
+    setOrderDocumentProofToken('');
     setOrderDraft(emptyOrderDraft);
     setIsRequestOpen(true);
   }
@@ -477,6 +479,7 @@ function AuthenticatedApp() {
     setReceiptOperation(null);
     setReviewProofs([]);
     setReviewBayaOrders([]);
+    setOrderDocumentProofToken('');
     setReviewError('');
     setReviewDossierError('');
     setUser(null);
@@ -558,6 +561,7 @@ function AuthenticatedApp() {
           orderDate: orderDraft.orderDate,
           paymentTermDays: orderDraft.paymentTermDays === '' ? null : Number(orderDraft.paymentTermDays),
           deliveryDate: orderDraft.deliveryDate,
+          documentProofToken: orderDocumentProofToken || undefined,
         }),
       });
       const mappedOrder = toUiOrder(order);
@@ -567,6 +571,7 @@ function AuthenticatedApp() {
       setIsRequestOpen(false);
       showNotice('Votre demande a été enregistrée.');
       setOrderDraft(emptyOrderDraft);
+      setOrderDocumentProofToken('');
     } catch (error) {
       setFormError(error.message);
     }
@@ -578,6 +583,7 @@ function AuthenticatedApp() {
     if (!file) return;
     setOrderDocumentError('');
     setOrderDocumentReadComplete(false);
+    setOrderDocumentProofToken('');
     if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) {
       setOrderDocumentError('Choisissez une image JPG, PNG ou WEBP.');
       return;
@@ -592,11 +598,12 @@ function AuthenticatedApp() {
     body.append('consent', 'true');
     setIsReadingOrderDocument(true);
     try {
-      const { document: extracted } = await apiRequest('/api/order-documents/analyze', {
+      const { document: extracted, documentProofToken } = await apiRequest('/api/order-documents/analyze', {
         token,
         method: 'POST',
         body,
       });
+      setOrderDocumentProofToken(documentProofToken);
       setOrderDraft((current) => ({
         ...current,
         title: extracted.article || current.title,
@@ -1546,6 +1553,44 @@ function ScoreAnalysis({ analysis, error = '', audience = 'finance' }) {
   );
 }
 
+function BuyerAiOpinion({ opinion }) {
+  if (!opinion) {
+    return <section className="buyer-ai-opinion" aria-label="Avis IA sur l’acheteur">
+      <h3>Avis IA sur l’acheteur</h3>
+      <p className="score-analysis-pending">Calcul de l’avis…</p>
+    </section>;
+  }
+  const levelClass = opinion.level === 'Favorable'
+    ? 'favorable'
+    : opinion.level === 'Défavorable' ? 'unfavorable' : 'verify';
+  const statusLabels = { green: 'Vert', orange: 'Orange', red: 'Rouge' };
+
+  return (
+    <section className="buyer-ai-opinion" aria-label="Avis IA sur l’acheteur">
+      <div className="buyer-ai-opinion-heading">
+        <h3>Avis IA sur l’acheteur</h3>
+        <span className={`buyer-ai-level buyer-ai-level-${levelClass}`}>{opinion.level}</span>
+      </div>
+      <p className="buyer-ai-advice">{opinion.advice}</p>
+      {opinion.pointsToVerify.length > 0 && <div className="buyer-ai-points">
+        <strong>Points à vérifier</strong>
+        <ul>{opinion.pointsToVerify.map((control) => <li key={control.id}>{control.label}</li>)}</ul>
+      </div>}
+      <ul className="buyer-ai-controls" aria-label="Contrôles de l’avis">
+        {opinion.controls.map((control) => (
+          <li key={control.id}>
+            <span className={`buyer-ai-status buyer-ai-status-${control.status}`}>{statusLabels[control.status]}</span>
+            <span><strong>{control.label}</strong><small>{control.value}</small></span>
+          </li>
+        ))}
+      </ul>
+      <p className="buyer-ai-disclaimer">{opinion.source === 'gemini'
+        ? 'Avis rédigé par IA à partir des contrôles ci-dessus.'
+        : 'Avis de secours construit à partir des contrôles ci-dessus.'} La décision appartient au financeur.</p>
+    </section>
+  );
+}
+
 function ReviewPage({
   proofs,
   bayaOrders,
@@ -1597,6 +1642,7 @@ function ReviewPage({
               ))}
             </div>}
             <ScoreAnalysis analysis={order.analysis} audience="finance" />
+            {!order.financeApproved && order.status !== 'completed' && <BuyerAiOpinion opinion={order.buyerOpinion} />}
             <div className="review-baya-exposure">
               <span>Exposition cumulée</span><strong>{money(order.exposure ?? order.fundedExposure)}</strong>
               <small>Versements cumulés matières et lots : 750 → 1 650 → 2 550 → 3 450 → 3 600 DT</small>

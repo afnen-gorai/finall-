@@ -24,6 +24,8 @@ const { createKnowledgeBase } = require('./knowledge');
 const { createAuditLogger, createAuditListHandler } = require('./audit');
 const { createAdminHandlers } = require('./admin');
 const { createDisputeHandlers, disputeCountsByOrder, DISPUTE_REASONS } = require('./disputes');
+const { createBuyerOpinionService } = require('./buyerOpinion');
+const { createOrderDocumentProof, verifyOrderDocumentProof } = require('./orderDocumentProof');
 const {
   buildVisionSuggestion,
   createOrderDocumentAnalyzer,
@@ -38,6 +40,10 @@ if (!process.env.JWT_SECRET) throw new Error('JWT_SECRET doit être défini dans
 const app = express();
 app.locals.analyzeProductionPhoto = createVisionAnalyzer();
 app.locals.analyzeOrderDocument = createOrderDocumentAnalyzer();
+const buyerOpinionService = createBuyerOpinionService({
+  db,
+  askGemini: createGeminiTextJson({ retries: 0 }),
+});
 app.locals.assistantLlm = createLlmService();
 app.locals.assistantTts = createTtsService();
 app.locals.assistantStt = createSttService();
@@ -862,7 +868,13 @@ app.post('/api/order-documents/analyze', requireAuth, requireRole('entrepreneur'
   }
   try {
     const document = await app.locals.analyzeOrderDocument({ imageBuffer: req.file.buffer, mimeType });
-    return res.json({ document });
+    const fileSha256 = crypto.createHash('sha256').update(req.file.buffer).digest('hex');
+    const documentProofToken = createOrderDocumentProof({
+      userId: req.userId,
+      fileSha256,
+      document,
+    });
+    return res.json({ document, documentProofToken });
   } catch (error) {
     console.warn('Lecture du bon de commande indisponible ; saisie manuelle requise:', error.message);
     return res.status(503).json({
@@ -1004,6 +1016,16 @@ app.get('/api/orders/:reference/analysis', requireAuth, asyncRoute(async (req, r
 }));
 
 app.post('/api/orders', requireAuth, requireRole('entrepreneur'), asyncRoute(async (req, res) => {
+  let documentProof = null;
+  if (req.body && req.body.documentProofToken !== undefined) {
+    documentProof = verifyOrderDocumentProof({
+      token: req.body.documentProofToken,
+      userId: req.userId,
+    });
+    if (!documentProof) {
+      return res.status(400).json({ error: 'La preuve OCR du bon est invalide ou expirée. Relisez le document.' });
+    }
+  }
   const order = parseOrder(req.body);
   if (typeof order === 'string') return res.status(400).json({ error: order });
 
@@ -1016,8 +1038,9 @@ app.post('/api/orders', requireAuth, requireRole('entrepreneur'), asyncRoute(asy
     const [result] = await connection.query(
       `INSERT INTO orders
         (reference, user_id, title, item_type, expected_quantity, supplier, amount, deposit, delivery_date,
-         buyer_name, buyer_tax_id, unit_price, order_date, payment_term_days)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         buyer_name, buyer_tax_id, unit_price, order_date, payment_term_days,
+         order_document_sha256, order_document_extracted)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         reference,
         req.userId,
@@ -1033,6 +1056,8 @@ app.post('/api/orders', requireAuth, requireRole('entrepreneur'), asyncRoute(asy
         order.unitPrice,
         order.orderDate,
         order.paymentTermDays,
+        documentProof?.fileSha256 || null,
+        documentProof ? JSON.stringify(documentProof.document) : null,
       ],
     );
     const [rows] = await connection.query(
@@ -1795,6 +1820,7 @@ app.get('/api/orders/:reference/proofs/:proofId/file', requireAuth, asyncRoute(a
 app.get('/api/review/baya-orders', requireAuth, requireRole('finance'), asyncRoute(async (_req, res) => {
   const [rows] = await db.query(
     `SELECT o.id, o.user_id, o.reference, o.title, o.amount, o.deposit, o.stage, o.status, o.buyer_name,
+      o.expected_quantity, o.order_document_sha256, o.order_document_extracted,
       o.financing_cost, o.seller_net_amount,
       o.buyer_arboun_confirmed_at, o.offer_accepted_at, o.finance_approved_at, o.materials_released_at,
       o.receipt_confirmed_at, o.payment_term_days,
@@ -1856,6 +1882,37 @@ app.get('/api/review/baya-orders', requireAuth, requireRole('finance'), asyncRou
     });
   }
   const analyses = await Promise.all(rows.map((row) => loadDossierAnalysis(row)));
+  const documentHashes = [...new Set(rows
+    .map((row) => row.order_document_sha256)
+    .filter((hash) => typeof hash === 'string'))];
+  const [duplicateRows] = documentHashes.length
+    ? await db.query(
+      `SELECT order_document_sha256, COUNT(*) AS use_count
+       FROM orders WHERE order_document_sha256 IN (?) GROUP BY order_document_sha256`,
+      [documentHashes],
+    )
+    : [[]];
+  const duplicateHashes = new Set(duplicateRows
+    .filter((row) => Number(row.use_count) > 1)
+    .map((row) => row.order_document_sha256));
+  const [cachedOpinionRows] = rows.length
+    ? await db.query(
+      `SELECT order_id, input_sha256, level, advice, points_to_verify, controls, advice_source
+       FROM buyer_ai_reviews WHERE order_id IN (?)`,
+      [rows.map((row) => row.id)],
+    )
+    : [[]];
+  const cachedOpinions = new Map(cachedOpinionRows.map((row) => [Number(row.order_id), row]));
+  const buyerOpinions = await Promise.all(rows.map((row, index) => (
+    row.finance_approved_at || row.status === 'completed'
+      ? null
+      : buyerOpinionService.getOpinion({
+        order: row,
+        analysis: analyses[index],
+        duplicateDocument: duplicateHashes.has(row.order_document_sha256),
+        cachedOpinion: cachedOpinions.get(Number(row.id)),
+      })
+  )));
   return res.json({
     orders: rows.map((row, index) => {
       const fundedExposure = Number(row.funded_exposure);
@@ -1897,6 +1954,7 @@ app.get('/api/review/baya-orders', requireAuth, requireRole('finance'), asyncRou
         } : null,
         productionLots: productionLotsByOrder.get(Number(row.id)) || [],
         analysis: analyses[index],
+        buyerOpinion: buyerOpinions[index],
       };
     }),
   });

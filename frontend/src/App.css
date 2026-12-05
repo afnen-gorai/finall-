@@ -384,6 +384,26 @@ tr:last-child td { border-bottom: 0; }
 .score-analysis-advice strong { color: #53665a; }
 .score-analysis-notice { color: #8c9690; }
 .score-analysis-error { color: #9c4a43; }
+.buyer-ai-opinion { display: grid; gap: 10px; padding: 13px; border: 1px solid #e3ebe5; border-radius: 7px; background: #fff; }
+.buyer-ai-opinion-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+.buyer-ai-opinion h3 { margin: 0; color: #35483c; font: 700 11px Manrope, sans-serif; }
+.buyer-ai-level { padding: 5px 8px; border: 1px solid; border-radius: 20px; font-size: 8px; font-weight: 700; }
+.buyer-ai-level-favorable { border-color: #d3e8d8; color: #337857; background: #f3faf5; }
+.buyer-ai-level-verify { border-color: #f0dfb8; color: #8a641c; background: #fffaf0; }
+.buyer-ai-level-unfavorable { border-color: #efd2ce; color: #9c4a43; background: #fff7f6; }
+.buyer-ai-advice { margin: 0; color: #59685e; font-size: 9px; line-height: 1.6; }
+.buyer-ai-points > strong { color: #53665a; font-size: 8px; }
+.buyer-ai-points ul { display: grid; gap: 4px; margin: 6px 0 0; padding-left: 15px; color: #758178; font-size: 8px; line-height: 1.5; }
+.buyer-ai-controls { display: grid; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.buyer-ai-controls > li { display: grid; grid-template-columns: 58px minmax(0, 1fr); align-items: start; gap: 9px; padding-top: 7px; border-top: 1px solid #eff2ef; }
+.buyer-ai-status { padding: 4px 5px; border: 1px solid; border-radius: 4px; text-align: center; font-size: 7px; font-weight: 700; }
+.buyer-ai-status-green { border-color: #d3e8d8; color: #337857; background: #f3faf5; }
+.buyer-ai-status-orange { border-color: #f0dfb8; color: #8a641c; background: #fffaf0; }
+.buyer-ai-status-red { border-color: #efd2ce; color: #9c4a43; background: #fff7f6; }
+.buyer-ai-controls > li > span:last-child { display: grid; gap: 3px; }
+.buyer-ai-controls strong { color: #53665a; font-size: 8px; }
+.buyer-ai-controls small { color: #7f8a82; font-size: 8px; line-height: 1.45; }
+.buyer-ai-disclaimer { margin: 0; color: #8c9690; font-size: 8px; line-height: 1.5; }
 .review-queue { display: grid; gap: 14px; }
 .review-card { padding: 18px; }
 .review-card-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; }

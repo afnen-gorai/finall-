@@ -39,6 +39,8 @@ CREATE TABLE IF NOT EXISTS orders (
   buyer_tax_id VARCHAR(64) NULL,
   unit_price DECIMAL(15, 3) NULL,
   order_date DATE NULL,
+  order_document_sha256 CHAR(64) NULL,
+  order_document_extracted JSON NULL,
   payment_term_days SMALLINT UNSIGNED NULL,
   delivered_at DATE NULL,
   buyer_arboun_confirmed_at TIMESTAMP NULL,
@@ -54,7 +56,20 @@ CREATE TABLE IF NOT EXISTS orders (
   CONSTRAINT fk_orders_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
   CONSTRAINT chk_orders_deposit CHECK (deposit < amount),
   CONSTRAINT chk_orders_stage CHECK (stage <= 3),
-  INDEX idx_orders_user_created (user_id, created_at)
+  INDEX idx_orders_user_created (user_id, created_at),
+  INDEX idx_orders_document_hash (order_document_sha256)
+);
+
+CREATE TABLE IF NOT EXISTS buyer_ai_reviews (
+  order_id INT PRIMARY KEY,
+  input_sha256 CHAR(64) NOT NULL,
+  level VARCHAR(20) NOT NULL,
+  advice VARCHAR(700) NOT NULL,
+  points_to_verify JSON NOT NULL,
+  controls JSON NOT NULL,
+  advice_source ENUM('gemini', 'fallback') NOT NULL,
+  updated_at DATETIME(3) NOT NULL DEFAULT CURRENT_TIMESTAMP(3) ON UPDATE CURRENT_TIMESTAMP(3),
+  CONSTRAINT fk_buyer_ai_reviews_order FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS shop_confirmation_links (

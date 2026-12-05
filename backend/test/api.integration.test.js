@@ -62,6 +62,9 @@ test('API end-to-end avec MySQL', {
     const [existingShopLinksTable] = await connection.query("SHOW TABLES LIKE 'shop_confirmation_links'");
     const [existingSupplierDeliveryQrTable] = await connection.query("SHOW TABLES LIKE 'supplier_delivery_qrs'");
     const [existingNotificationsTable] = await connection.query("SHOW TABLES LIKE 'notifications'");
+    const [existingBuyerAiReviewsTable] = await connection.query("SHOW TABLES LIKE 'buyer_ai_reviews'");
+    const [existingOrderDocumentHashColumn] = await connection.query("SHOW COLUMNS FROM orders LIKE 'order_document_sha256'");
+    const [existingOrderDocumentExtractedColumn] = await connection.query("SHOW COLUMNS FROM orders LIKE 'order_document_extracted'");
     const [existingLotDecisionTypeColumn] = await connection.query("SHOW COLUMNS FROM order_production_lots LIKE 'decision_type'");
     const [existingPaymentStatusColumn] = await connection.query("SHOW COLUMNS FROM simulated_payments LIKE 'status'");
     const [paymentEventTypeColumn] = await connection.query("SHOW COLUMNS FROM simulated_payments LIKE 'event_type'");
@@ -74,18 +77,20 @@ test('API end-to-end avec MySQL', {
         && existingVisionErrorColumn.length && existingVisionCacheHitColumn.length
         && existingVisionCacheTable.length && existingScoreProfilesTable.length
         && existingShopLinksTable.length && existingSupplierDeliveryQrTable.length
-        && existingNotificationsTable.length && existingPaymentStatusColumn.length
+        && existingNotificationsTable.length && existingBuyerAiReviewsTable.length
+        && existingOrderDocumentHashColumn.length && existingOrderDocumentExtractedColumn.length
+        && existingPaymentStatusColumn.length
         && existingLotDecisionTypeColumn.length
         && paymentEventTypeColumn[0]?.Type.includes('arboun_released')
         && paymentUniqueIndex.some((index) => Number(index.Non_unique) === 0),
-      'Appliquez backend/schema.sql ou les migrations 001 à 014 avant les tests.',
+      'Appliquez backend/schema.sql ou les migrations 001 à 017 avant les tests.',
     );
     await connection.query('SELECT id FROM order_proofs LIMIT 0');
     await connection.release();
   } catch (error) {
     connection.release();
     await db.end();
-    throw new Error(`MySQL est joignable, mais le schéma Arboun est absent ou incomplet. Appliquez backend/schema.sql ou les migrations 001 à 014. Détail : ${error.code || error.message}`);
+    throw new Error(`MySQL est joignable, mais le schéma Arboun est absent ou incomplet. Appliquez backend/schema.sql ou les migrations 001 à 017. Détail : ${error.code || error.message}`);
   }
 
   try {
