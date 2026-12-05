@@ -16,7 +16,7 @@ cd ../frontend && npm install && npm run dev
 Front : http://localhost:5173 · API : http://localhost:5000/api/health
 
 ## Préparer une démo locale
-Pour les bases existantes, appliquer les migrations **une seule fois et dans l’ordre** depuis `backend/`, une commande par fichier : `npm run migrate -- 001`, puis `002`, `003`, `004`, `005`, `006`, `007`, `008`, `009`, `010`, `011`, `012`, `013` et `014`. Chaque invocation applique uniquement le fichier SQL dont le nom commence par le numéro fourni. La migration 011 remplace les anciens liens partagés par des liens séparés à durée limitée ; les anciens liens cessent alors de fonctionner. La migration 012 ajoute le suivi des livraisons fournisseur par QR. La migration 013 ajoute les notifications internes pour les événements de commande et de revue. La migration 014 conserve le statut de chaque opération du journal. Les volumes neufs reçoivent le schéma complet via `backend/schema.sql`.
+Pour les bases existantes, appliquer les migrations **une seule fois et dans l’ordre** depuis `backend/`, une commande par fichier : `npm run migrate -- 001`, puis `002`, `003`, `004`, `005`, `006`, `007`, `008`, `009`, `010`, `011`, `012`, `013`, `014` et `015`. Chaque invocation applique uniquement le fichier SQL dont le nom commence par le numéro fourni. La migration 011 remplace les anciens liens partagés par des liens séparés à durée limitée ; les anciens liens cessent alors de fonctionner. La migration 012 ajoute le suivi des livraisons fournisseur par QR. La migration 013 ajoute les notifications internes pour les événements de commande et de revue. La migration 014 conserve le statut de chaque opération du journal. La migration 015 ajoute le rôle administrateur, le journal d’audit (`audit_logs`) et les litiges (`order_disputes`). Les volumes neufs reçoivent le schéma complet via `backend/schema.sql`.
 
 Dans `.env`, renseigner `SEED_DEMO=true` ainsi que deux mots de passe **différents** de 12 caractères minimum : `DEMO_ENTREPRENEUR_PASSWORD` et `DEMO_FINANCE_PASSWORD`. Puis lancer depuis `backend/` :
 
@@ -44,7 +44,7 @@ L’entrée « Historique » présente le journal réel des opérations simulée
 Parcours de démonstration : connectez-vous comme entrepreneuse pour consulter le passeport, accepter l’offre et ouvrir « Mon portefeuille ». Puis connectez-vous comme financeur pour approuver le dossier. Dans « Revue des preuves », téléchargez les photos et examinez les repères avant d’approuver ou refuser les lots. Après confirmation de réception, le passeport présente les données réelles disponibles sur la commande terminée : livraison prévue et constatée, éventuel retard, confirmation boutique et dernière preuve téléchargeable. Les litiges ne sont pas enregistrés dans cette version et sont signalés comme non suivis, jamais comme zéro. Le récapitulatif peut être imprimé ou enregistré en PDF à l’initiative de l’entrepreneuse ; il ne constitue ni une note de solvabilité ni une garantie de financement. Pour tester le dépôt utilisateur, vous pouvez téléverser une image JPG/PNG/WEBP (5 Mo maximum) sur un lot actif.
 
 ## Tests API avec MySQL
-Les tests d’intégration créent des comptes à adresses aléatoires `@arboun.test`, puis les suppriment avec leurs commandes et fichiers de preuve à la fin. Ils ne modifient pas les commandes existantes. Utiliser un schéma local mis à jour avec `backend/schema.sql` ou les quatorze migrations, démarrer MySQL, puis lancer depuis `backend/` :
+Les tests d’intégration créent des comptes à adresses aléatoires `@arboun.test`, puis les suppriment avec leurs commandes et fichiers de preuve à la fin. Ils ne modifient pas les commandes existantes. Utiliser un schéma local mis à jour avec `backend/schema.sql` ou les quinze migrations, démarrer MySQL, puis lancer depuis `backend/` :
 
 ```bash
 npm run test:integration
@@ -73,6 +73,61 @@ Pour le parcours Baya, `POST /api/orders/:reference/shop-link` génère un lien 
 Les routes `GET /api/review/proofs` et `POST /api/review/proofs/:proofId/decision` sont réservées au rôle `finance`. L’inscription publique crée toujours un compte `entrepreneur`. Pour accorder le rôle à un compte désigné par l’équipe, exécuter manuellement `UPDATE users SET role = 'finance' WHERE email = 'adresse-de-lequipe@example.com';` dans MySQL ; ne jamais ajouter un champ de rôle au formulaire d’inscription.
 
 Les tables `orders`, `shop_confirmation_links`, `order_proofs`, `order_production_lots`, `simulated_payments`, `supplier_delivery_qrs`, `notifications` et `buyer_score_profiles` sont créées par `backend/schema.sql` lors de la première initialisation du volume MySQL. Pour une base existante, appliquer les migrations manquantes une seule fois et dans l’ordre indiqué plus haut. Pour utiliser l’application, MySQL et l’API doivent être démarrés avant Vite ; le proxy `/api` est défini dans `frontend/vite.config.js`.
+
+## Administration, journal d’audit et litiges
+- **Administrateur** : créer un compte par l’inscription, puis depuis `backend/` : `npm run admin:grant -- adresse@exemple.com` (seule façon d’obtenir ce rôle). Le menu « Utilisateurs » donne ou retire le rôle financeur ; un administrateur ne peut modifier ni son propre rôle ni celui d’un autre administrateur. Routes : `GET /api/admin/users`, `POST /api/admin/users/:userId/role`, `GET /api/admin/audit?action=&reference=&limit=`.
+- **Journal d’audit** (`backend/src/audit.js`) : connexions et échecs, création de compte, commande, offre, liens boutique, QR fournisseur, confirmations boutique et fournisseur, preuves, approbation du dossier, décisions et réanalyses, litiges, changements de rôle. Les mots de passe et jetons ne sont jamais écrits ; une panne du journal ne bloque pas l’action.
+- **Litiges** (`backend/src/disputes.js`, menu « Litiges ») : l’entrepreneuse signale un problème sur ses commandes (motif qualité, quantité, retard, paiement ou autre), le financeur peut aussi en signaler, et seul le financeur clôture (résolu ou rejeté, explication obligatoire). Notifications dans les deux sens. Le passeport compte les litiges ; sans la migration 015, il affiche « Non suivis » plutôt qu’un zéro. Les litiges ne modifient pas automatiquement le score acheteur. `npm run demo:reset` efface ceux de `ARB-BAYA-001`. Routes : `GET /api/disputes`, `POST /api/orders/:reference/disputes`, `POST /api/disputes/:disputeId/resolve`.
+
+## Assistant IA (Qwen + Ollama + RAG)
+L’entrée « Assistant IA » du menu ouvre un chat qui répond en français, en arabe ou en derja tunisienne sur le parcours Arboun (arboun, lots, montants, preuves, passeport) et sur l’état des commandes de l’utilisateur connecté. Chaque réponse cite ses sources ; si les documents ne suffisent pas, l’assistant dit qu’il ne sait pas. Il ne décide d’aucun financement et ne déclenche aucun paiement.
+
+Installation sur la machine qui lance le backend (Windows, macOS ou Linux) :
+
+```bash
+# 1. Installer Ollama : https://ollama.com/download (il démarre tout seul en arrière-plan)
+ollama pull qwen3.5:9b          # ~6,6 Go, meilleur en derja ; machine modeste : qwen2.5:7b (~4,7 Go)
+ollama pull nomic-embed-text    # optionnel, améliore la recherche
+ollama run qwen3.5:9b "Bonjour"  # test rapide (Ctrl+D pour quitter)
+```
+
+Puis ajouter dans `.env` les variables `OLLAMA_URL`, `OLLAMA_MODEL`, `OLLAMA_EMBED_MODEL` et `OLLAMA_TIMEOUT_MS` (voir `.env.example`) et redémarrer l’API. Avec un autre modèle (`qwen2.5:7b`), changer `OLLAMA_MODEL` ; pour Qwen3 / Qwen3.5, le backend désactive le mode « réflexion » (`think: false`). Aucune migration MySQL n’est nécessaire.
+
+Fonctionnement :
+- `backend/src/llm.js` appelle l’API locale d’Ollama (`/api/chat`, `/api/embed`, `/api/tags`) avec délai maximal, limites de taille et messages d’erreur lisibles.
+- `backend/src/rag.js` découpe la base de connaissances `backend/knowledge/*.md` (règles, flux, scores, preuves, FAQ, glossaire derja) en passages, puis les retrouve par mots-clés (BM25 avec synonymes derja et arabes) et, si `nomic-embed-text` est installé, par embeddings. Pour enrichir l’assistant, ajouter ou modifier un fichier Markdown dans `backend/knowledge/` (une section `##` = un passage) puis redémarrer l’API.
+- `POST /api/assistant` (jeton Bearer requis) reçoit `{ message, history }` et renvoie `{ answer, sources, mode }`. Pour une entrepreneuse, le backend ajoute un résumé en lecture seule de ses propres commandes ; le LLM n’accède jamais à MySQL. `GET /api/assistant/status` indique si Ollama et le modèle sont disponibles. Limite : 12 questions par minute et par compte, 1 000 caractères par question.
+- Langue de réponse : celle de la question (français, derja en lettres latines, derja en lettres arabes, arabe). Pour la derja et l’arabe, la question est reformulée en français, le modèle répond en français à partir des sources, puis la réponse est traduite (exemples de derja dans `backend/src/assistant.js`). Une traduction qui change un montant, est tronquée ou contient des caractères parasites est refaite (3 essais) ; en dernier recours, l’assistant s’excuse dans la langue de la question et donne la réponse française. La réponse contient alors aussi `answerFr` et `translation` (`ok`, `ok_minor` ou `rejected`).
+- Si Ollama est éteint ou trop lent, la route ne plante pas : elle renvoie `mode: "sources_only"` avec les passages les plus pertinents, et l’interface affiche « Mode hors ligne ».
+
+Sur un processeur sans carte graphique, une réponse de `qwen3.5:9b` peut prendre 30 à 90 secondes : lancez une première question avant la démo pour charger le modèle en mémoire.
+
+### Voix (question et réponse orales)
+Sur la page « Assistant IA », le bouton 🎤 enregistre la question (Français ou Derja / عربي) ; l’enregistrement s’arrête seul après un silence et la question part toute seule. Le bouton 🔊 lit la réponse, et une question posée à la voix est lue automatiquement.
+
+Transcription : si Whisper est installé sur le backend, l’audio (WAV 16 kHz mono, converti dans le navigateur) est transcrit localement par `POST /api/assistant/transcribe?lang=ar|fr` (jeton requis, 90 s maximum), avec un vocabulaire derja / Arboun en amorce ; la voix ne quitte pas la machine. Sinon, le navigateur utilise la reconnaissance de Chrome ou Edge (audio envoyé à Google ou Microsoft, et derja mal reconnue). Installer Whisper (Windows, version processeur) :
+
+```bash
+mkdir -p backend/tools/whisper && cd backend/tools/whisper
+curl -L -o w.zip https://github.com/ggml-org/whisper.cpp/releases/download/b5907/whisper-bin-x64.zip
+unzip w.zip && rm w.zip                  # whisper-cli.exe (éventuellement dans Release/)
+curl -L -O https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-large-v3-turbo-q5_0.bin   # ~574 Mo
+```
+
+Autres emplacements : `WHISPER_PATH`, `WHISPER_MODEL`, `WHISPER_THREADS`. `GET /api/assistant/status` indique `serverTranscription`.
+
+Lecture : voix du navigateur si elle existe (Edge propose des voix tunisiennes), sinon voix arabe locale Piper servie par `POST /api/assistant/speech` (jeton requis, renvoie un WAV). La derja en lettres latines n’est lisible par aucune voix : le bouton lit alors la version française. Installer Piper sur la machine du backend (Windows) :
+
+```bash
+mkdir -p backend/tools/piper/voices && cd backend/tools
+curl -L -o piper.zip https://github.com/rhasspy/piper/releases/download/2023.11.14-2/piper_windows_amd64.zip
+unzip piper.zip && rm piper.zip          # crée backend/tools/piper/piper.exe
+cd piper/voices
+curl -L -O https://huggingface.co/rhasspy/piper-voices/resolve/main/ar/ar_JO/kareem/medium/ar_JO-kareem-medium.onnx
+curl -L -O https://huggingface.co/rhasspy/piper-voices/resolve/main/ar/ar_JO/kareem/medium/ar_JO-kareem-medium.onnx.json
+```
+
+Autres emplacements : variables `PIPER_PATH` et `PIPER_VOICE_AR`. `backend/tools/` est ignoré par Git. `GET /api/assistant/status` indique `serverVoices.ar`.
 
 ## Règles Git : Pull → Branch → Commit → Push → PR
 ```bash

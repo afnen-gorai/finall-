@@ -92,6 +92,12 @@ async function resetBayaDemoOrder(connection, orderId) {
   const filenames = proofs.map((proof) => validateStoredFilename(proof.stored_filename));
   await connection.query('DELETE FROM order_proofs WHERE order_id = ?', [orderId]);
   await connection.query('DELETE FROM simulated_payments WHERE order_id = ?', [orderId]);
+  // Litiges de la démo (table absente avant la migration 015 : ignorée).
+  try {
+    await connection.query('DELETE FROM order_disputes WHERE order_id = ?', [orderId]);
+  } catch (error) {
+    if (error.code !== 'ER_NO_SUCH_TABLE') throw error;
+  }
   await connection.query(
     `UPDATE order_production_lots
      SET status = 'awaiting_proof', decision_type = NULL, approved_at = NULL, paid_at = NULL

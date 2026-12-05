@@ -1,6 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import './App.css';
+import AssistantPage from './AssistantPage';
+import DisputesPage from './DisputesPage';
+import { AdminAuditPage, AdminUsersPage } from './AdminPage';
 
 const steps = [
   { title: 'Achat des matières', short: 'Matières', share: 40 },
@@ -21,8 +24,16 @@ const passportMetrics = (orders) => {
     onTimeCount: deliveredOrders.filter((order) => order.deliveryDelayDays === 0).length,
     lateCount: deliveredOrders.filter((order) => order.deliveryDelayDays > 0).length,
     missingDeliveryDateCount: completedOrders.length - deliveredOrders.length,
+    // Litiges : suivis seulement si l'API les fournit pour chaque commande (migration 015).
+    disputesTracked: orders.length > 0 && orders.every((order) => order.disputes),
+    disputeCount: orders.reduce((sum, order) => sum + (order.disputes?.total ?? 0), 0),
+    openDisputeCount: orders.reduce((sum, order) => sum + (order.disputes?.open ?? 0), 0),
   };
 };
+
+const disputeSummary = (metrics) => (metrics.disputesTracked
+  ? `${metrics.disputeCount}${metrics.openDisputeCount ? ` (${metrics.openDisputeCount} ouvert${metrics.openDisputeCount > 1 ? 's' : ''})` : ''}`
+  : 'Non suivis');
 
 const formatPassportDate = (value) => {
   if (!value) return 'Non renseignée';
@@ -252,6 +263,10 @@ function AuthenticatedApp() {
               setReviewDossierError(dossierResult.reason.message);
             }
           }
+        } else if (account.role === 'admin') {
+          setActivePage('admin-users');
+          setReviewProofs([]);
+          setReviewBayaOrders([]);
         } else {
           setActivePage('overview');
           setReviewProofs([]);
@@ -455,6 +470,7 @@ function AuthenticatedApp() {
 
   function signOut() {
     sessionStorage.removeItem('arboun-token');
+    sessionStorage.removeItem('arboun-assistant-history');
     setToken('');
     setOrders([]);
     setTransactions([]);
@@ -858,19 +874,38 @@ function AuthenticatedApp() {
   return (
     <div className="app-shell">
       <aside className="sidebar">
-        <a className="brand" href="#" onClick={(event) => { event.preventDefault(); setActivePage(user?.role === 'finance' ? 'review' : 'overview'); }}>
+        <a className="brand" href="#" onClick={(event) => { event.preventDefault(); setActivePage(user?.role === 'finance' ? 'review' : user?.role === 'admin' ? 'admin-users' : 'overview'); }}>
           <span className="brand-mark">a</span>
           <span>arboun<span className="brand-period">.</span></span>
         </a>
-        <div className="workspace-label">{user?.role === 'finance' ? 'ESPACE FINANCEUR' : 'ESPACE ENTREPRENEUR'}</div>
+        <div className="workspace-label">{user?.role === 'finance' ? 'ESPACE FINANCEUR' : user?.role === 'admin' ? 'ADMINISTRATION' : 'ESPACE ENTREPRENEUR'}</div>
         <nav className="main-nav" aria-label="Navigation principale">
           {user?.role === 'finance' ? <>
             <button className={activePage === 'review' ? 'nav-item active' : 'nav-item'} onClick={() => setActivePage('review')}>
               <span className="nav-icon">✓</span> Revue des preuves
               <span className="nav-count">{reviewProofs.length}</span>
             </button>
+            <button className={activePage === 'disputes' ? 'nav-item active' : 'nav-item'} onClick={() => setActivePage('disputes')}>
+              <span className="nav-icon">⚑</span> Litiges
+            </button>
             <button className={activePage === 'history' ? 'nav-item active' : 'nav-item'} onClick={() => setActivePage('history')}>
               <span className="nav-icon">◷</span> Historique
+            </button>
+            <button className={activePage === 'assistant' ? 'nav-item active' : 'nav-item'} onClick={() => setActivePage('assistant')}>
+              <span className="nav-icon">✦</span> Assistant IA
+            </button>
+          </> : user?.role === 'admin' ? <>
+            <button className={activePage === 'admin-users' ? 'nav-item active' : 'nav-item'} onClick={() => setActivePage('admin-users')}>
+              <span className="nav-icon">☺</span> Utilisateurs
+            </button>
+            <button className={activePage === 'admin-audit' ? 'nav-item active' : 'nav-item'} onClick={() => setActivePage('admin-audit')}>
+              <span className="nav-icon">≡</span> Journal d’audit
+            </button>
+            <button className={activePage === 'disputes' ? 'nav-item active' : 'nav-item'} onClick={() => setActivePage('disputes')}>
+              <span className="nav-icon">⚑</span> Litiges
+            </button>
+            <button className={activePage === 'assistant' ? 'nav-item active' : 'nav-item'} onClick={() => setActivePage('assistant')}>
+              <span className="nav-icon">✦</span> Assistant IA
             </button>
           </> : <>
             <button className={activePage === 'overview' ? 'nav-item active' : 'nav-item'} onClick={() => setActivePage('overview')}>
@@ -886,27 +921,33 @@ function AuthenticatedApp() {
             <button className={activePage === 'wallet' ? 'nav-item active' : 'nav-item'} onClick={() => setActivePage('wallet')}>
               <span className="nav-icon">▣</span> Mon portefeuille
             </button>
+            <button className={activePage === 'disputes' ? 'nav-item active' : 'nav-item'} onClick={() => setActivePage('disputes')}>
+              <span className="nav-icon">⚑</span> Litiges
+            </button>
             <button className={activePage === 'history' ? 'nav-item active' : 'nav-item'} onClick={() => setActivePage('history')}>
               <span className="nav-icon">◷</span> Historique
+            </button>
+            <button className={activePage === 'assistant' ? 'nav-item active' : 'nav-item'} onClick={() => setActivePage('assistant')}>
+              <span className="nav-icon">✦</span> Assistant IA
             </button>
           </>}
         </nav>
         <div className="sidebar-help">
           <div className="help-symbol">?</div>
           <strong>Besoin d’aide ?</strong>
-          <p>Notre équipe est là pour vous accompagner.</p>
-          <button onClick={() => showNotice('Le support sera bientôt disponible.')}>Contacter l’équipe <span>→</span></button>
+          <p>Posez vos questions en français, arabe ou derja.</p>
+          <button onClick={() => setActivePage('assistant')}>Ouvrir l’assistant <span>→</span></button>
         </div>
         <div className="profile-switch">
           <div className="avatar">BD</div>
-          <div className="profile-copy"><strong>{user?.role === 'finance' ? 'Financeur' : 'Mon compte'}</strong><span>{user?.email}</span></div>
+          <div className="profile-copy"><strong>{user?.role === 'finance' ? 'Financeur' : user?.role === 'admin' ? 'Administrateur' : 'Mon compte'}</strong><span>{user?.email}</span></div>
           <button className="profile-menu" onClick={signOut} aria-label="Se déconnecter">↪</button>
         </div>
       </aside>
 
       <main className="main-content">
         <header className="topbar">
-          <div className="breadcrumb">{user?.role === 'finance' ? 'Espace financeur' : 'Espace entrepreneur'} <span>/</span> {pageTitle(activePage)}</div>
+          <div className="breadcrumb">{user?.role === 'finance' ? 'Espace financeur' : user?.role === 'admin' ? 'Administration' : 'Espace entrepreneur'} <span>/</span> {pageTitle(activePage)}</div>
           <div className="topbar-actions">
             <span className="demo-label"><i /> Données synchronisées</span>
             <div className="notification-menu-wrap" ref={notificationMenuRef}>
@@ -1047,6 +1088,23 @@ function AuthenticatedApp() {
               onOpenHistory={() => setActivePage('history')}
             />
           )}
+          {activePage === 'assistant' && <AssistantPage token={token} role={user?.role} />}
+          {activePage === 'disputes' && (
+            <DisputesPage
+              token={token}
+              role={user?.role}
+              orders={orders}
+              onChanged={() => {
+                // Rafraîchit le passeport sans quitter la page.
+                if (user?.role !== 'entrepreneur') return;
+                apiRequest('/api/orders', { token })
+                  .then(({ orders: loadedOrders }) => setOrders(loadedOrders.map(toUiOrder)))
+                  .catch(() => {});
+              }}
+            />
+          )}
+          {user?.role === 'admin' && activePage === 'admin-users' && <AdminUsersPage token={token} currentUserId={user?.id} />}
+          {user?.role === 'admin' && activePage === 'admin-audit' && <AdminAuditPage token={token} />}
           {activePage === 'history' && (
             <HistoryPage
               transactions={transactions}
@@ -1158,7 +1216,7 @@ function AuthenticatedApp() {
 }
 
 function pageTitle(page) {
-  return ({ overview: 'Vue d’ensemble', orders: 'Mes commandes', passport: 'Mon passeport', wallet: 'Mon portefeuille', history: 'Historique', review: 'Revue des preuves' })[page];
+  return ({ overview: 'Vue d’ensemble', orders: 'Mes commandes', passport: 'Mon passeport', wallet: 'Mon portefeuille', history: 'Historique', review: 'Revue des preuves', assistant: 'Assistant IA', disputes: 'Litiges', 'admin-users': 'Utilisateurs', 'admin-audit': 'Journal d’audit' })[page];
 }
 
 function PublicShopPage({ token }) {
@@ -1746,7 +1804,7 @@ function Overview({ activeOrders, orders, selectedOrder, progress, currentStep, 
             <div><span>Commandes terminées</span><strong>{passport.completedCount}</strong></div>
             <div><span>Livraisons à temps</span><strong>{passport.onTimeCount} / {passport.deliveredCount}</strong></div>
             <div><span>Retards enregistrés</span><strong>{passport.lateCount}</strong></div>
-            <div><span>Litiges</span><strong>Non suivis</strong></div>
+            <div><span>Litiges</span><strong>{disputeSummary(passport)}</strong></div>
           </div>
           <p className="passport-prototype-note">Ce passeport n’est ni une note de solvabilité ni une garantie de financement.</p>
           <button className="text-button passport-link" onClick={onOpenPassport}>Explorer mon passeport <span>→</span></button>
@@ -1999,7 +2057,7 @@ function PassportPage({ orders, onCreate, onPrint, onDownloadProof }) {
             <div><span>Livraisons à temps</span><strong>{metrics.onTimeCount}</strong></div>
             <div><span>Retards documentés</span><strong>{metrics.lateCount}</strong></div>
             <div><span>Date de livraison absente</span><strong>{metrics.missingDeliveryDateCount}</strong></div>
-            <div><span>Litiges</span><strong>Non suivis</strong></div>
+            <div><span>Litiges</span><strong>{disputeSummary(metrics)}</strong></div>
           </div>
           <button className="button button-outline passport-print-action" onClick={onPrint}>Imprimer / enregistrer en PDF</button>
         </article>
@@ -2008,7 +2066,9 @@ function PassportPage({ orders, onCreate, onPrint, onDownloadProof }) {
           <ul className="passport-rules">
             <li>Seules les commandes marquées terminées alimentent les indicateurs de livraison.</li>
             <li>Un retard est calculé entre la date réelle de livraison et la date prévue.</li>
-            <li>Les litiges ne sont pas suivis dans cette version ; leur absence ne peut donc pas être déduite.</li>
+            <li>{metrics.disputesTracked
+              ? 'Les litiges signalés sur vos commandes sont comptés, qu’ils soient ouverts ou clôturés ; le détail est dans « Litiges ».'
+              : 'Les litiges ne sont pas suivis sur ce serveur ; leur absence ne peut donc pas être déduite.'}</li>
             <li>Vous choisissez si vous imprimez ce récapitulatif et à qui vous le transmettez.</li>
           </ul>
           <p className="passport-prototype-note">Le nombre de commandes et les délais ne constituent ni une note de solvabilité ni une garantie ou une décision de financement.</p>
