@@ -20,6 +20,7 @@ w fi ili illi el l3 ena enti howa hiya ya chbih bech b
 
 // Derja (latin/arabe) et arabe vers les mots-clés français de la base.
 const SYNONYMS = {
+  coute: ['cout'],
   '3arboun': ['arboun', 'sequestre', 'bloque'], arbouna: ['arboun'], 'عربون': ['arboun', 'sequestre', 'bloque'],
   'العربون': ['arboun', 'sequestre', 'bloque'], acompte: ['arboun'],
   'بوتيك': ['boutique'], 'البوتيك': ['boutique'], boutik: ['boutique'], butik: ['boutique'],

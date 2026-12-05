@@ -28,6 +28,7 @@ test('API end-to-end avec MySQL', {
   let baseUrl;
   const originalVisionAnalyzer = app.locals.analyzeProductionPhoto;
   const originalOrderDocumentAnalyzer = app.locals.analyzeOrderDocument;
+  const originalAssistantLlm = app.locals.assistantLlm;
 
   let connection;
   try {
@@ -152,10 +153,38 @@ test('API end-to-end avec MySQL', {
         body: JSON.stringify({}),
       });
       assert.equal(financeCannotCreateOrder.status, 403);
-
     });
 
     assert.ok(tokens, 'Les jetons d’intégration doivent avoir été créés.');
+
+    await t.test('l’agent connecté suit les étapes fixes et appelle Qwen une seule fois', async () => {
+      let modelCalls = 0;
+      let modelMessages;
+      app.locals.assistantLlm = {
+        ...originalAssistantLlm,
+        chat: async (messages) => {
+          modelCalls += 1;
+          modelMessages = messages;
+          return JSON.stringify({ reponse: 'Tous les paiements du prototype sont simulés.' });
+        },
+      };
+      const response = await request('/api/assistant/agent', {
+        token: tokens.entrepreneur,
+        method: 'POST',
+        body: JSON.stringify({ question: 'Les paiements sont-ils simulés ?' }),
+      });
+      assert.equal(response.status, 200);
+      const result = await response.json();
+      assert.equal(modelCalls, 1);
+      assert.equal(result.generator, 'qwen');
+      assert.equal(result.model, originalAssistantLlm.model);
+      assert.equal(result.answer, 'Tous les paiements du prototype sont simulés.');
+      assert.deepEqual(result.steps, ['Aucune commande', '3 règles consultées']);
+      assert.ok(result.passages.some((passage) => passage.id === 'paiements-simules'));
+      assert.equal(result.disclaimer, 'Réponse générée par IA, à titre d’information.');
+      assert.equal(modelMessages[0].role, 'system');
+      assert.match(modelMessages[0].content, /Tu réponds uniquement/);
+    });
 
     await t.test('lecture consentie du bon et saisie manuelle de secours', async () => {
       const orderImage = createDemoProofPng();
@@ -1101,6 +1130,7 @@ test('API end-to-end avec MySQL', {
   } finally {
     app.locals.analyzeProductionPhoto = originalVisionAnalyzer;
     app.locals.analyzeOrderDocument = originalOrderDocumentAnalyzer;
+    app.locals.assistantLlm = originalAssistantLlm;
     if (server) {
       await new Promise((resolve) => server.close(resolve));
     }

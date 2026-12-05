@@ -19,12 +19,15 @@ const { createSttService, createTranscribeHandler, MAX_AUDIO_BYTES } = require('
 const { createVoiceService, createVoiceTranscribeHandler } = require('./voiceTranscribe');
 const { loadExplainedFeed } = require('./notificationFeed');
 const { createAgriHandlers } = require('./agriRoutes');
+const { createAgentHandler } = require('./agent');
+const { createKnowledgeBase } = require('./knowledge');
 const { createAuditLogger, createAuditListHandler } = require('./audit');
 const { createAdminHandlers } = require('./admin');
 const { createDisputeHandlers, disputeCountsByOrder, DISPUTE_REASONS } = require('./disputes');
 const {
   buildVisionSuggestion,
   createOrderDocumentAnalyzer,
+  createGeminiTextJson,
   createVisionAnalyzer,
   redactVisionDiagnostic,
   visionUnavailableReason,
@@ -740,6 +743,18 @@ app.post(
 const agri = createAgriHandlers({ db, audit });
 app.post('/api/simulations/agri', requireAuth, asyncRoute(agri.simulate));
 app.get('/api/simulations/agri/latest', requireAuth, asyncRoute(agri.latest));
+
+// Agent Arboun (phase 5) : étapes fixes (données → 3 règles → météo si utile → un appel Qwen local).
+let knowledgeBase = null;
+const askGemini = createGeminiTextJson();
+app.post('/api/assistant/agent', requireAuth, asyncRoute(createAgentHandler({
+  db,
+  getLlm: () => app.locals.assistantLlm,
+  getKnowledge: () => {
+    if (!knowledgeBase) knowledgeBase = createKnowledgeBase({ translate: askGemini });
+    return knowledgeBase;
+  },
+})));
 
 // Administration : rôles et journal d'audit (rôle admin uniquement).
 const admin = createAdminHandlers({ db, audit });

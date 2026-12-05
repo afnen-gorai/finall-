@@ -11,7 +11,7 @@
     "migrate": "node scripts/migrate.js",
     "admin:grant": "node scripts/grant-admin.js",
     "scores:train": "node scripts/train-scores.js",
-    "test": "node --test ../ai/review-assistant.test.js scripts/demo-proof.test.js src/vision.test.js src/scores.test.js src/wallet.test.js src/assistant.test.js src/tts.test.js src/stt.test.js src/audit.test.js src/admin.test.js src/disputes.test.js src/voiceTranscribe.test.js src/notificationFeed.test.js src/financing.test.js src/knowledge.test.js src/agriSimulation.test.js test/api.integration.test.js",
+    "test": "node --test ../ai/review-assistant.test.js scripts/demo-proof.test.js src/vision.test.js src/scores.test.js src/wallet.test.js src/assistant.test.js src/agent.test.js src/tts.test.js src/stt.test.js src/audit.test.js src/admin.test.js src/disputes.test.js src/voiceTranscribe.test.js src/notificationFeed.test.js src/financing.test.js src/knowledge.test.js src/agriSimulation.test.js test/api.integration.test.js",
     "test:integration": "node scripts/run-mysql-integration.js"
   },
   "dependencies": {

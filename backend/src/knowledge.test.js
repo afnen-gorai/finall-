@@ -26,6 +26,7 @@ test('cinq questions types retrouvent le bon passage en tête', () => {
     assert.ok(results.length > 0 && results.length <= 3, question);
     assert.equal(results[0].id, expected, `${question} → ${results.map((r) => r.id).join(', ')}`);
   }
+  assert.equal(kb.search('Combien coûte le financement de ma commande ?')[0].id, 'cout-financement');
 });
 
 test('la normalisation ignore majuscules et accents', () => {

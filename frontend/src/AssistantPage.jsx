@@ -31,11 +31,11 @@ const loadHistory = () => {
   }
 };
 
-async function postAssistant(token, body) {
-  const response = await fetch('/api/assistant', {
+async function postAssistant(token, question) {
+  const response = await fetch('/api/assistant/agent', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-    body: JSON.stringify(body),
+    body: JSON.stringify({ question }),
   });
   const data = await response.json().catch(() => ({}));
   if (!response.ok) throw new Error(data.error || 'L’assistant ne répond pas. Vérifiez que l’API est démarrée.');
@@ -248,19 +248,21 @@ export default function AssistantPage({ token, role }) {
     setSpeakingIndex(null);
     setError('');
     setFailedQuestion('');
-    const history = messages.slice(-6).map(({ role: messageRole, content }) => ({ role: messageRole, content }));
     setMessages((current) => [...current, { role: 'user', content: text }]);
     setDraft('');
     setBusy(true);
     try {
-      const result = await postAssistant(token, { message: text, history, ...(spoken ? { voice: voiceLang } : {}) });
+      const result = await postAssistant(token, text);
       const answer = {
         role: 'assistant',
         content: result.answer,
-        answerFr: result.answerFr,
         language: result.language,
-        sources: result.sources || [],
-        mode: result.mode,
+        sources: result.passages || [],
+        steps: result.steps || [],
+        passages: result.passages || [],
+        generator: result.generator,
+        model: result.model,
+        disclaimer: result.disclaimer,
       };
       setMessages((current) => [...current, answer]);
       // Question posée à la voix : la réponse est lue automatiquement.
@@ -268,7 +270,6 @@ export default function AssistantPage({ token, role }) {
       if (spoken && canSpeak && canReadAloud({ language: answer.language, content: answer.content, voices, serverArabic: Boolean(status?.serverVoices?.ar) })) {
         readAloud(answer, messages.length + 1);
       }
-      if (result.mode === 'sources_only') setStatus((current) => ({ ...(current || {}), online: false }));
     } catch (requestError) {
       setMessages((current) => current.slice(0, -1));
       setError(requestError.message);
@@ -317,6 +318,23 @@ export default function AssistantPage({ token, role }) {
             <div key={index} className={`assistant-bubble ${message.role}`}>
               {message.mode === 'sources_only' && <span className="assistant-tag">Mode hors ligne</span>}
               <p dir="auto">{message.content}</p>
+              {message.role === 'assistant' && message.disclaimer && (
+                <span className="assistant-tag">
+                  {message.generator === 'qwen' && message.model ? `${message.disclaimer} · ${message.model}` : message.disclaimer}
+                </span>
+              )}
+              {message.role === 'assistant' && message.steps?.length > 0 && (
+                <div className="assistant-trace">
+                  <strong>Étapes suivies</strong>
+                  <ol>{message.steps.map((step, stepIndex) => <li key={`${stepIndex}-${step}`}>{step}</li>)}</ol>
+                </div>
+              )}
+              {message.role === 'assistant' && message.passages?.length > 0 && (
+                <div className="assistant-trace">
+                  <strong>Passages consultés</strong>
+                  <ul>{message.passages.map((passage) => <li key={passage.id} title={passage.source}>{passage.titre}</li>)}</ul>
+                </div>
+              )}
               {message.role === 'assistant' && canSpeak && canReadAloud({ language: message.language, content: message.content, voices, serverArabic: Boolean(status?.serverVoices?.ar) }) && (
                 <button
                   type="button"
