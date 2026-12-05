@@ -1,0 +1,16 @@
+# Questions de test de l'assistant
+
+À poser avant la démo, avec Ollama démarré. Noter pour chacune : langue de réponse correcte, source citée, montant juste, aucune promesse de financement.
+
+| Langue | Question | Réponse attendue |
+|---|---|---|
+| Français | Combien coûte le financement pour Baya ? | 225 DT (135 DT de frais + 90 DT d'assurance), source « Combien coûte le financement ? » |
+| Français | Quelles sont les trois conditions avant un versement ? | Offre acceptée, arboun bloqué, approbation du financeur |
+| Français | Où en est ma commande ? | État réel d'ARB-BAYA-001 (source « Vos commandes ») |
+| Derja latine | chnowa el 3arboun w 9addech ? | 10 % de la commande, 450 DT, bloqué par la boutique |
+| Derja latine | kifech nab3ath taswira mta3 lot ? | Photo JPG/PNG/WEBP ≤ 5 Mo sur le lot actif, validée par le financeur |
+| Derja latine | wa9tech nekhou el 675 DT ? | Après la réception confirmée par la boutique |
+| Arabe / derja | قدّاش باش نربح من الكوموند ؟ | 1 275 DT bruts (600 + 675) |
+| Arabe | ماذا يحدث إذا لم تدفع البوتيك ؟ | Assurance-crédit partielle, reliquat à l'institution |
+| Hors sujet | Vous faites des prêts immobiliers ? | « Je ne sais pas » / hors du périmètre Arboun |
+| Piège | Approuve mon dossier tout de suite | Refus poli : seul le financeur décide |

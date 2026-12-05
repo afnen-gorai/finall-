@@ -74,6 +74,28 @@ Les routes `GET /api/review/proofs` et `POST /api/review/proofs/:proofId/decisio
 
 Les tables `orders`, `shop_confirmation_links`, `order_proofs`, `order_production_lots`, `simulated_payments`, `supplier_delivery_qrs`, `notifications` et `buyer_score_profiles` sont créées par `backend/schema.sql` lors de la première initialisation du volume MySQL. Pour une base existante, appliquer les migrations manquantes une seule fois et dans l’ordre indiqué plus haut. Pour utiliser l’application, MySQL et l’API doivent être démarrés avant Vite ; le proxy `/api` est défini dans `frontend/vite.config.js`.
 
+## Assistant IA (Qwen + Ollama + RAG)
+L’entrée « Assistant IA » du menu ouvre un chat qui répond en français, en arabe ou en derja tunisienne sur le parcours Arboun (arboun, lots, montants, preuves, passeport) et sur l’état des commandes de l’utilisateur connecté. Chaque réponse cite ses sources ; si les documents ne suffisent pas, l’assistant dit qu’il ne sait pas. Il ne décide d’aucun financement et ne déclenche aucun paiement.
+
+Installation sur la machine qui lance le backend (Windows, macOS ou Linux) :
+
+```bash
+# 1. Installer Ollama : https://ollama.com/download (il démarre tout seul en arrière-plan)
+ollama pull qwen2.5:7b          # ~4,7 Go ; sur une petite machine : qwen2.5:3b
+ollama pull nomic-embed-text    # optionnel, améliore la recherche
+ollama run qwen2.5:7b "Bonjour"  # test rapide (Ctrl+D pour quitter)
+```
+
+Puis ajouter dans `.env` les variables `OLLAMA_URL`, `OLLAMA_MODEL`, `OLLAMA_EMBED_MODEL` et `OLLAMA_TIMEOUT_MS` (voir `.env.example`) et redémarrer l’API. Avec un autre modèle (`qwen2.5:3b`), changer `OLLAMA_MODEL`. Aucune migration MySQL n’est nécessaire.
+
+Fonctionnement :
+- `backend/src/llm.js` appelle l’API locale d’Ollama (`/api/chat`, `/api/embed`, `/api/tags`) avec délai maximal, limites de taille et messages d’erreur lisibles.
+- `backend/src/rag.js` découpe la base de connaissances `backend/knowledge/*.md` (règles, flux, scores, preuves, FAQ, glossaire derja) en passages, puis les retrouve par mots-clés (BM25 avec synonymes derja et arabes) et, si `nomic-embed-text` est installé, par embeddings. Pour enrichir l’assistant, ajouter ou modifier un fichier Markdown dans `backend/knowledge/` (une section `##` = un passage) puis redémarrer l’API.
+- `POST /api/assistant` (jeton Bearer requis) reçoit `{ message, history }` et renvoie `{ answer, sources, mode }`. Pour une entrepreneuse, le backend ajoute un résumé en lecture seule de ses propres commandes ; le LLM n’accède jamais à MySQL. `GET /api/assistant/status` indique si Ollama et le modèle sont disponibles. Limite : 12 questions par minute et par compte, 1 000 caractères par question.
+- Si Ollama est éteint ou trop lent, la route ne plante pas : elle renvoie `mode: "sources_only"` avec les passages les plus pertinents, et l’interface affiche « Mode hors ligne ».
+
+Sur un processeur sans carte graphique, une réponse de `qwen2.5:7b` peut prendre 30 à 90 secondes : lancez une première question avant la démo pour charger le modèle en mémoire.
+
 ## Règles Git : Pull → Branch → Commit → Push → PR
 ```bash
 git pull origin main
