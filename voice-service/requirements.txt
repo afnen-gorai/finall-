@@ -1,0 +1,6 @@
+faster-whisper>=1.1
+# PyAV 16+ retire un paramètre utilisé par faster-whisper 1.2 (metadata_errors) : chaque transcription planterait.
+av>=11,<16
+fastapi>=0.110
+uvicorn>=0.29
+python-multipart>=0.0.9

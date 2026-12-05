@@ -1,5 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
-import { canListen, canRecord, canSpeak, LISTEN_LANGUAGES, speak, speechFor, startListening, startRecording, stopSpeaking } from './voice';
+import {
+  canListen, canRecord, canSpeak, LISTEN_LANGUAGES, SPEECH_LABELS, speak, speechFor, startListening, startRecording, stopSpeaking,
+} from './voice';
 
 const STORAGE_KEY = 'arboun-assistant-history';
 
@@ -39,6 +41,18 @@ async function postAssistant(token, body) {
   return data;
 }
 
+// Réponse en derja latine → derja en lettres arabes, lisible par une voix tunisienne.
+async function fetchDerjaSpeechText(token, frenchAnswer) {
+  const response = await fetch('/api/assistant/speech-text', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ text: frenchAnswer }),
+  });
+  const data = await response.json().catch(() => ({}));
+  if (!response.ok || !data.text) throw new Error(data.error || 'Réécriture en derja impossible.');
+  return data.text;
+}
+
 // Voix arabe produite par le backend (Piper, local) quand le navigateur n'en a pas.
 async function fetchServerSpeech(token, text, lang) {
   const response = await fetch('/api/assistant/speech', {
@@ -53,9 +67,12 @@ async function fetchServerSpeech(token, text, lang) {
   return response.blob();
 }
 
-// Transcription locale par Whisper sur le serveur (bien meilleure en derja que celle du navigateur).
+const formatSeconds = (ms) => `${Math.floor(ms / 60000)}:${String(Math.floor((ms % 60000) / 1000)).padStart(2, '0')}`;
+
+// Transcription locale sur le serveur (faster-whisper, repli whisper.cpp) : bien meilleure en derja
+// que la reconnaissance du navigateur, et la voix ne part ni chez Google ni chez Microsoft.
 async function transcribeOnServer(token, wav, lang) {
-  const response = await fetch(`/api/assistant/transcribe?lang=${lang.startsWith('fr') ? 'fr' : 'ar'}`, {
+  const response = await fetch(`/api/voice/transcribe?lang=${lang.startsWith('fr') ? 'fr' : 'ar'}`, {
     method: 'POST',
     headers: { 'Content-Type': 'audio/wav', Authorization: `Bearer ${token}` },
     body: wav,
@@ -78,22 +95,36 @@ export default function AssistantPage({ token, role }) {
   });
   const [speakingIndex, setSpeakingIndex] = useState(null);
   const [transcribing, setTranscribing] = useState(false);
+  const [voiceNames, setVoiceNames] = useState({});
   const [micLevel, setMicLevel] = useState(0);
+  const [recordedMs, setRecordedMs] = useState(0);
   const listRef = useRef(null);
   const stopListeningRef = useRef(null);
 
   useEffect(() => () => { stopListeningRef.current?.(); stopSpeaking(); }, []);
 
-  const readAloud = (message, index) => {
+  const readAloud = async (message, index) => {
     if (speakingIndex === index) {
       stopSpeaking();
       setSpeakingIndex(null);
       return;
     }
     setSpeakingIndex(index);
-    speak(speechFor(message), {
+    let target = message;
+    // Derja en lettres latines : on demande une fois sa version en lettres arabes pour la voix tunisienne.
+    if (message.language === 'derja' && !message.speechText && message.answerFr) {
+      try {
+        const speechText = await fetchDerjaSpeechText(token, message.answerFr);
+        target = { ...message, speechText };
+        setMessages((current) => current.map((entry, position) => (position === index ? { ...entry, speechText } : entry)));
+      } catch (_error) {
+        // Lecture en français (indiquée sur le bouton) plutôt que rien.
+      }
+    }
+    speak(speechFor(target), {
       onEnd: () => setSpeakingIndex((current) => (current === index ? null : current)),
       onError: setError,
+      onVoice: (name) => setVoiceNames((current) => ({ ...current, [index]: name })),
       fetchSpeech: status?.serverVoices?.ar ? (text, lang) => fetchServerSpeech(token, text, lang) : undefined,
     });
   };
@@ -125,6 +156,7 @@ export default function AssistantPage({ token, role }) {
     setSpeakingIndex(null);
     setError('');
     setDraft('');
+    setRecordedMs(0);
     setListening(true);
     let serverMode = useServerTranscription;
     if (!serverMode && canRecord) serverMode = Boolean((await loadStatus())?.serverTranscription);
@@ -134,6 +166,7 @@ export default function AssistantPage({ token, role }) {
       stopListeningRef.current = await startRecording({
         onError: setError,
         onLevel: setMicLevel,
+        onElapsed: setRecordedMs,
         onAudio: async (wav) => {
           stopListeningRef.current = null;
           setListening(false);
@@ -262,9 +295,14 @@ export default function AssistantPage({ token, role }) {
                   className={`assistant-listen ${speakingIndex === index ? 'active' : ''}`}
                   onClick={() => readAloud(message, index)}
                   aria-label={speakingIndex === index ? 'Arrêter la lecture' : 'Écouter la réponse'}
+                  title={voiceNames[index] ? `Voix : ${voiceNames[index]}` : undefined}
                 >
                   {speakingIndex === index ? '■ Arrêter' : '🔊 Écouter'}
-                  {message.language === 'derja' && speakingIndex !== index && <small> (en français)</small>}
+                  {speakingIndex !== index && (() => {
+                    const { kind, fallback } = speechFor(message);
+                    const pending = message.language === 'derja' && !message.speechText;
+                    return <small> ({pending ? 'derja' : fallback ? 'en français' : SPEECH_LABELS[kind]})</small>;
+                  })()}
                 </button>
               )}
               {message.role === 'assistant' && message.sources?.length > 0 && (
@@ -306,10 +344,10 @@ export default function AssistantPage({ token, role }) {
                 style={listening && micLevel > 0.05 ? { boxShadow: `0 0 0 ${Math.round(3 + micLevel * 12)}px rgba(194, 65, 45, .25)`, animation: 'none' } : undefined}
                 disabled={busy || transcribing}
                 onClick={toggleListening}
-                aria-label={listening ? 'Arrêter la dictée' : 'Poser la question à la voix'}
-                title={listening ? 'Arrêter' : useServerTranscription ? 'Parler (transcription locale Whisper)' : 'Parler (reconnaissance du navigateur)'}
+                aria-label={listening ? 'Arrêter l’enregistrement et envoyer la question' : 'Poser la question à la voix'}
+                title={listening ? 'Arrêter l’enregistrement et envoyer' : useServerTranscription ? 'Parler (transcription locale Whisper, derja comprise)' : 'Parler (reconnaissance du navigateur)'}
               >
-                {listening ? '■' : '🎤'}
+                {listening ? <>■ <span className="assistant-mic-label">Arrêter {formatSeconds(recordedMs)}</span></> : '🎤'}
               </button>
               <select
                 value={listenLang}
@@ -327,7 +365,7 @@ export default function AssistantPage({ token, role }) {
             maxLength={1000}
             value={draft}
             readOnly={listening || transcribing}
-            placeholder={transcribing ? 'Transcription… / نكتب في كلامك…' : listening ? 'Je vous écoute… parlez puis taisez-vous / احكي، ووقت توفى نبعث' : 'Écrivez ou dictez votre question… / اكتب سؤالك… / Ekteb so2alek…'}
+            placeholder={transcribing ? 'Transcription… / نكتب في كلامك…' : listening ? 'Je vous écoute… cliquez sur « ■ Arrêter » quand vous avez fini / احكي، ووقت توفى اضغط على « ■ »' : 'Écrivez ou dictez votre question… / اكتب سؤالك… / Ekteb so2alek…'}
             onChange={(event) => setDraft(event.target.value)}
             onKeyDown={(event) => {
               if (event.key === 'Enter' && !event.shiftKey) {

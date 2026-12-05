@@ -27,3 +27,6 @@ Pour Baya : P = 4 500, M = 3 000, F = 225, R = 1 275, T = 600, solde = 675, rest
 Exposition initiale : 750 DT au lieu de 3 000 DT, soit 75 % de moins. Exposition maximale avant livraison : 3 600 DT.
 Le fractionnement abaisse l'exposition initiale et rend un échec visible dès le lot 1, mais il ne plafonne pas la perte maximale : l'institution ne récupère rien avant la livraison.
 Côté institution : 4 275 DT sortis, 4 500 DT rentrés ; les 225 DT d'écart rémunèrent l'institution, l'assureur (90 DT) et la plateforme Arboun (commission d'environ 35 DT).
+
+## Quand Baya reçoit-elle son argent ?
+Baya est payée en deux temps. Pendant la production : 150 DT à chaque lot validé par le financeur, soit 600 DT pour les 4 lots ; chaque versement arrive dès que la photo du lot est approuvée, sans attendre la livraison. À la livraison : 675 DT, versés quand la boutique confirme la réception de la commande. Au total : 1 275 DT bruts. L'argent des matières (750 DT par lot) ne passe pas par Baya : il est versé directement au fournisseur.

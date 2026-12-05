@@ -44,6 +44,35 @@ const LANGUAGE_RULE = {
   derja: 'La question est en derja tunisienne écrite en lettres latines (3 = ع, 7 = ح, 9 = ق) : comprends-la avec le glossaire, puis réponds en français simple (ta réponse sera traduite ensuite).',
 };
 
+// Règle derja du prompt système, et 3 exemples question / réponse sur le parcours Baya
+// (arboun, lots, paiement), en lettres latines et en lettres arabes.
+const DERJA_RULE = 'Si l’utilisateur parle en derja, la réponse qu’il reçoit est en derja tunisienne simple : phrases courtes, tutoiement, mots techniques en français (arboun, commande, lot, boutique, financeur, fournisseur), montants en chiffres et en DT.';
+
+const DERJA_EXAMPLES = {
+  derja: [
+    ['chnowa el arboun w 9addech ?',
+      'El arboun howa avance mta3 10 % mel commande, ya3ni 450 DT. El boutique t7ottou bloqué fi séquestre, w ma yetla3 7atta flous 9bal ma el financeur yvalidi el dossier.'],
+    ['kifech yemchi el financement b les lots ?',
+      'El commande mta3 100 sac tet9assem 3la 4 lots, kol lot 25 sac. Ki tkammel lot, t7ott taswira fel application ; ki el financeur yvalidiha, takhou 150 DT w el fournisseur yakhou 750 DT bech tebda el lot elli ba3dou.'],
+    ['wa9tech nekhou flousi lkol ?',
+      'Takhou 600 DT wa9t el production (4 lots × 150 DT), w 675 DT ba3d ma el boutique tconfirmi elli wselha el commande. El total 1 275 DT brut.'],
+  ],
+  derja_ar: [
+    ['شنوّة العربون وقدّاش ؟',
+      'العربون هو تسبقة متاع 10 % من الكوموند، يعني 450 DT. البوتيك تحطّو مجمّد في séquestre، وما يخرج حتّى فلس قبل ما الفينانسور يقبل الدوسي.'],
+    ['كيفاش يمشي التمويل باللوطات ؟',
+      'الكوموند متاع 100 ساك تتقسم على 4 لوطات، كل لوط 25 ساك. كي تكمّل لوط، تحط تصويرة في الأبليكاسيون ؛ كي الفينانسور يقبلها، تاخو 150 DT والفورنيسور ياخو 750 DT باش تبدا اللوط اللي بعدو.'],
+    ['وقتاش ناخو فلوسي الكل ؟',
+      'تاخو 600 DT وقت الخدمة (4 لوطات × 150 DT)، و 675 DT بعد ما البوتيك تأكّد إلّي الكوموند وصلتها. الجملة 1 275 DT بروت.'],
+  ],
+};
+
+const derjaExamplesBlock = (language) => (DERJA_EXAMPLES[language] || [])
+  .map(([question, answer], index) => `Exemple ${index + 1}
+Question : ${question}
+Réponse : ${answer}`)
+  .join('\n\n');
+
 // Exemples de traduction : le modèle 7B imite bien un style montré, mal un style seulement décrit.
 const TRANSLATION_TARGETS = {
   derja: {
@@ -95,7 +124,11 @@ RÈGLES
 - Traduis fidèlement : n'ajoute, ne retire et ne modifie aucune information.
 - Recopie à l'identique chaque nombre, montant, pourcentage et référence (ARB-…), ainsi que les citations [1], [2]…
 - ${target.style}
-- Réponds uniquement par la traduction, sans commentaire.`;
+- Réponds uniquement par la traduction, sans commentaire.${DERJA_EXAMPLES[language] ? `
+
+${DERJA_RULE}
+EXEMPLES DE BONNES RÉPONSES EN DERJA (parcours Baya) — imite ce ton et ce vocabulaire :
+${derjaExamplesBlock(language)}` : ''}`;
   const messages = [{ role: 'system', content: system }];
   for (const [fr, translated] of target.examples) {
     messages.push({ role: 'user', content: fr }, { role: 'assistant', content: translated });
@@ -231,6 +264,7 @@ RÈGLES OBLIGATOIRES
 4. Tu ne décides jamais d'accorder un financement, tu ne modifies aucun montant, tu ne déclenches aucun paiement et tu ne promets aucune approbation : c'est le financeur qui décide. Les litiges, soupçons de fraude, refus contestés et questions sensibles vont à un conseiller humain.
 5. ${LANGUAGE_RULE[language]}
 6. Sois bref et concret : 2 à 6 phrases ou une courte liste. Les montants sont en dinars tunisiens (DT). Tous les paiements du prototype sont simulés.
+7. ${DERJA_RULE}${DERJA_EXAMPLES[language] ? ' Dans cette étape, rédige OBLIGATOIREMENT en français : une seconde étape écrit ensuite la réponse en derja (avec des exemples du parcours Baya), en vérifiant qu’aucun montant ne change.' : ''}
 
 GLOSSAIRE DERJA / ARABE / FRANÇAIS
 ${glossary}
@@ -419,17 +453,35 @@ function createAssistantHandlers({ db, getLlm, getRetriever, getTts = () => null
     }
   }
 
+  // Lecture vocale d'une réponse en derja latine : aucune voix ne sait lire « 9addech » ou « 3arboun ».
+  // On réécrit la version française en derja en lettres arabes (mêmes contrôles de montants que la traduction).
+  async function speechText(req, res) {
+    const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+    if (!text) return res.status(400).json({ error: 'Texte vide.' });
+    if (text.length > 4000) return res.status(400).json({ error: 'Texte trop long pour la lecture vocale.' });
+    if (rateLimited(req.userId)) return res.status(429).json({ error: 'Trop de demandes en peu de temps. Patientez une minute.' });
+    try {
+      const result = await translateAnswer(getLlm(), 'derja_ar', text);
+      if (!result.safe) return res.status(422).json({ error: 'Réécriture en derja impossible pour cette réponse.' });
+      return res.json({ text: result.translated });
+    } catch (error) {
+      if (!(error instanceof LlmUnavailableError)) throw error;
+      return res.status(503).json({ error: error.message });
+    }
+  }
+
   async function status(_req, res) {
     const llm = getLlm();
     const retriever = getRetriever();
     const state = await llm.status();
     const tts = getTts();
-    return res.json({ ...state, knowledgePassages: retriever.size, serverVoices: { ar: Boolean(tts?.available('ar')) }, serverTranscription: Boolean(getStt()?.available()) });
+    return res.json({ ...state, knowledgePassages: retriever.size, serverVoices: { ar: Boolean(tts?.available('ar')) }, serverTranscription: Boolean(await getStt()?.available()) });
   }
 
-  return { ask, status };
+  return { ask, status, speechText };
 }
 
 module.exports = {
+  DERJA_EXAMPLES, DERJA_RULE,
   createAssistantHandlers, detectLanguage, buildSystemPrompt, sanitizeHistory, citedSources, translateAnswer, numbersIn,
 };
