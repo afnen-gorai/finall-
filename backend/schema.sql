@@ -6,6 +6,21 @@ CREATE TABLE IF NOT EXISTS users (
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
 
+CREATE TABLE IF NOT EXISTS notifications (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  user_id INT NOT NULL,
+  event_key VARCHAR(160) NOT NULL,
+  title VARCHAR(120) NOT NULL,
+  message VARCHAR(500) NOT NULL,
+  destination ENUM('orders', 'review') NOT NULL,
+  order_reference VARCHAR(32) NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  read_at DATETIME(3) NULL,
+  CONSTRAINT fk_notifications_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE,
+  UNIQUE KEY uq_notifications_user_event (user_id, event_key),
+  INDEX idx_notifications_user_unread (user_id, read_at, created_at)
+);
+
 CREATE TABLE IF NOT EXISTS orders (
   id INT AUTO_INCREMENT PRIMARY KEY,
   reference VARCHAR(32) UNIQUE NOT NULL,
@@ -26,7 +41,6 @@ CREATE TABLE IF NOT EXISTS orders (
   order_date DATE NULL,
   payment_term_days SMALLINT UNSIGNED NULL,
   delivered_at DATE NULL,
-  shop_link_token_hash CHAR(64) NULL UNIQUE,
   buyer_arboun_confirmed_at TIMESTAMP NULL,
   offer_accepted_at TIMESTAMP NULL,
   finance_approved_at TIMESTAMP NULL,
@@ -41,6 +55,19 @@ CREATE TABLE IF NOT EXISTS orders (
   CONSTRAINT chk_orders_deposit CHECK (deposit < amount),
   CONSTRAINT chk_orders_stage CHECK (stage <= 3),
   INDEX idx_orders_user_created (user_id, created_at)
+);
+
+CREATE TABLE IF NOT EXISTS shop_confirmation_links (
+  id INT AUTO_INCREMENT PRIMARY KEY,
+  order_id INT NOT NULL,
+  purpose ENUM('arboun', 'receipt') NOT NULL,
+  token_hash CHAR(64) NOT NULL UNIQUE,
+  expires_at DATETIME(3) NOT NULL,
+  used_at DATETIME(3) NULL,
+  revoked_at DATETIME(3) NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_shop_confirmation_links_order FOREIGN KEY (order_id) REFERENCES orders(id) ON DELETE CASCADE,
+  INDEX idx_shop_confirmation_links_order (order_id, purpose, revoked_at, used_at, expires_at)
 );
 
 CREATE TABLE IF NOT EXISTS buyer_score_profiles (
@@ -76,6 +103,7 @@ CREATE TABLE IF NOT EXISTS simulated_payments (
   production_lot_id INT NULL,
   event_key VARCHAR(64) NOT NULL,
   event_type ENUM('arboun_locked', 'materials_supplier', 'production_lot', 'final_balance', 'financing_cost', 'arboun_released') NOT NULL,
+  status ENUM('confirmed', 'held', 'released') NOT NULL DEFAULT 'confirmed',
   amount BIGINT UNSIGNED NOT NULL,
   counterparty VARCHAR(160) NOT NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
@@ -83,6 +111,16 @@ CREATE TABLE IF NOT EXISTS simulated_payments (
   CONSTRAINT fk_simulated_payments_lot FOREIGN KEY (production_lot_id) REFERENCES order_production_lots(id) ON DELETE SET NULL,
   CONSTRAINT chk_simulated_payments_amount CHECK (amount > 0),
   UNIQUE KEY uq_simulated_payments_order_event (order_id, event_key)
+);
+
+CREATE TABLE IF NOT EXISTS supplier_delivery_qrs (
+  payment_id INT PRIMARY KEY,
+  token_hash CHAR(64) NOT NULL UNIQUE,
+  expires_at DATETIME(3) NOT NULL,
+  confirmed_at DATETIME(3) NULL,
+  revoked_at DATETIME(3) NULL,
+  created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+  CONSTRAINT fk_supplier_delivery_qrs_payment FOREIGN KEY (payment_id) REFERENCES simulated_payments(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS order_proofs (

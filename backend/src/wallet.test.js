@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { buildFinancePortfolio, buildWallet } = require('./wallet');
+const { buildFinancePortfolio, buildTransactionHistory, buildWallet } = require('./wallet');
 
 const order = {
   id: 1,
@@ -142,4 +142,34 @@ test('signale un type de paiement du journal sans présentation définie', () =>
     }]),
     /Type de paiement simulé non pris en charge/,
   );
+});
+
+test('expose une opération historique complète avec son statut persistant et sa contrepartie', () => {
+  const [transaction] = buildTransactionHistory([{
+    id: 8,
+    order_reference: 'ARB-BAYA-001',
+    order_title: '100 sacs brodés',
+    event_type: 'arboun_locked',
+    status: 'held',
+    amount: 450,
+    counterparty: 'Boutique acheteuse',
+    created_at: '2026-01-01T10:00:00.000Z',
+  }]);
+
+  assert.deepEqual(transaction, {
+    id: 8,
+    orderReference: 'ARB-BAYA-001',
+    orderTitle: '100 sacs brodés',
+    date: '2026-01-01T10:00:00.000Z',
+    eventType: 'arboun_locked',
+    label: 'Arboun bloqué en séquestre',
+    amount: 450,
+    signedAmount: 450,
+    direction: 'Entrée',
+    category: 'escrow',
+    partnerLabel: 'wallet agréé · séquestre',
+    counterparty: 'Boutique acheteuse',
+    status: 'Bloqué en séquestre',
+    simulatedLabel: 'opération simulée',
+  });
 });

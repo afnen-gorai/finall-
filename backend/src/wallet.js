@@ -42,6 +42,44 @@ function paymentAmount(payment) {
     : amount;
 }
 
+function paymentStatus(payment) {
+  const status = payment.status || (
+    payment.event_type === 'arboun_locked'
+      ? 'held'
+      : payment.event_type === 'arboun_released'
+        ? 'released'
+        : 'confirmed'
+  );
+  if (status === 'held') return 'Bloqué en séquestre';
+  if (status === 'released') return 'Libéré';
+  if (status === 'confirmed') return 'Confirmée';
+  throw new Error(`Statut de paiement simulé non pris en charge : ${status}`);
+}
+
+function buildTransactionHistory(payments) {
+  return payments.map((payment) => {
+    const details = paymentDetails[payment.event_type];
+    if (!details) throw new Error(`Type de paiement simulé non pris en charge : ${payment.event_type}`);
+    const signedAmount = paymentAmount(payment);
+    return {
+      id: Number(payment.id),
+      orderReference: payment.order_reference,
+      orderTitle: payment.order_title,
+      date: toIsoDate(payment.created_at),
+      eventType: payment.event_type,
+      label: details.label,
+      amount: Number(payment.amount),
+      signedAmount,
+      direction: signedAmount < 0 ? 'Sortie' : 'Entrée',
+      category: details.category,
+      partnerLabel: details.partnerLabel,
+      counterparty: payment.counterparty,
+      status: paymentStatus(payment),
+      simulatedLabel: 'opération simulée',
+    };
+  });
+}
+
 function buildWallet(orders, payments) {
   const orderById = new Map(orders.map((order) => [Number(order.id), order]));
   const receivedByOrder = new Map();
@@ -63,7 +101,10 @@ function buildWallet(orders, payments) {
       amount,
       category: details.category,
       partnerLabel: details.partnerLabel,
-      status: payment.event_type === 'arboun_released' ? 'Libéré' : 'Confirmée',
+      counterparty: payment.counterparty,
+      eventType: payment.event_type,
+      transactionId: Number(payment.id),
+      status: paymentStatus(payment),
       simulatedLabel: 'opération simulée',
     };
   });
@@ -159,4 +200,4 @@ function buildFinancePortfolio(order, payments) {
   };
 }
 
-module.exports = { buildFinancePortfolio, buildWallet };
+module.exports = { buildFinancePortfolio, buildTransactionHistory, buildWallet };

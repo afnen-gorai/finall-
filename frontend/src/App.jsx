@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { QRCodeSVG } from 'qrcode.react';
 import './App.css';
 
 const steps = [
@@ -9,6 +10,32 @@ const steps = [
 
 const money = (amount) =>
   `${new Intl.NumberFormat('fr-FR').format(amount)} DT`;
+
+const passportMetrics = (orders) => {
+  const completedOrders = orders.filter((order) => order.status === 'Terminée');
+  const deliveredOrders = completedOrders.filter((order) => order.deliveredAt);
+  return {
+    completedOrders,
+    completedCount: completedOrders.length,
+    deliveredCount: deliveredOrders.length,
+    onTimeCount: deliveredOrders.filter((order) => order.deliveryDelayDays === 0).length,
+    lateCount: deliveredOrders.filter((order) => order.deliveryDelayDays > 0).length,
+    missingDeliveryDateCount: completedOrders.length - deliveredOrders.length,
+  };
+};
+
+const formatPassportDate = (value) => {
+  if (!value) return 'Non renseignée';
+  const date = String(value).slice(0, 10);
+  return new Intl.DateTimeFormat('fr-FR', { day: '2-digit', month: 'long', year: 'numeric' })
+    .format(new Date(`${date}T12:00:00`));
+};
+
+const proofStatusLabel = (status) => ({
+  approved: 'validée par le financeur',
+  rejected: 'refusée',
+  pending_review: 'en attente de revue',
+}[status] || 'statut indisponible');
 
 const emptyOrderDraft = {
   title: '',
@@ -110,7 +137,10 @@ async function apiRequest(path, { token, ...options } = {}) {
 
 function App() {
   const match = window.location.pathname.match(/^\/shop\/([A-Za-z0-9_-]+)\/?$/);
-  return match ? <PublicShopPage token={match[1]} /> : <AuthenticatedApp />;
+  const supplierDeliveryMatch = window.location.pathname.match(/^\/supplier-delivery\/([A-Za-z0-9_-]+)\/?$/);
+  if (match) return <PublicShopPage token={match[1]} />;
+  if (supplierDeliveryMatch) return <PublicSupplierDeliveryPage token={supplierDeliveryMatch[1]} />;
+  return <AuthenticatedApp />;
 }
 
 function AuthenticatedApp() {
@@ -121,6 +151,10 @@ function AuthenticatedApp() {
   const [walletData, setWalletData] = useState(null);
   const [walletLoading, setWalletLoading] = useState(false);
   const [walletError, setWalletError] = useState('');
+  const [transactions, setTransactions] = useState([]);
+  const [transactionsLoading, setTransactionsLoading] = useState(false);
+  const [transactionsError, setTransactionsError] = useState('');
+  const [receiptOperation, setReceiptOperation] = useState(null);
   const [reviewProofs, setReviewProofs] = useState([]);
   const [reviewBayaOrders, setReviewBayaOrders] = useState([]);
   const [scoreAnalyses, setScoreAnalyses] = useState({});
@@ -146,11 +180,17 @@ function AuthenticatedApp() {
   const [isProofConsentOpen, setIsProofConsentOpen] = useState(false);
   const [proofVisionConsent, setProofVisionConsent] = useState(false);
   const [notice, setNotice] = useState('');
+  const [notifications, setNotifications] = useState([]);
+  const [notificationUnreadCount, setNotificationUnreadCount] = useState(0);
+  const [notificationError, setNotificationError] = useState('');
+  const [notificationsOpen, setNotificationsOpen] = useState(false);
   const [formError, setFormError] = useState('');
   const [proofError, setProofError] = useState('');
-  const [shopLink, setShopLink] = useState('');
+  const [shopLink, setShopLink] = useState(null);
+  const [supplierQr, setSupplierQr] = useState(null);
   const fileInput = useRef(null);
   const orderDocumentInput = useRef(null);
+  const notificationMenuRef = useRef(null);
   const selectedOrder = orders.find((order) => order.id === selectedOrderId) ?? orders[0] ?? null;
   const currentStep = selectedOrder ? Math.min(selectedOrder.stage, steps.length - 1) : 0;
   const progress = !selectedOrder
@@ -237,6 +277,58 @@ function AuthenticatedApp() {
   }, [token, loadAttempt]);
 
   useEffect(() => {
+    if (!token) {
+      setNotifications([]);
+      setNotificationUnreadCount(0);
+      setNotificationError('');
+      setNotificationsOpen(false);
+      return undefined;
+    }
+
+    let cancelled = false;
+    let requestInFlight = false;
+    const refreshNotifications = async () => {
+      if (requestInFlight) return;
+      requestInFlight = true;
+      try {
+        const result = await apiRequest('/api/notifications', { token });
+        if (!cancelled) {
+          setNotifications(result.notifications);
+          setNotificationUnreadCount(result.unreadCount);
+          setNotificationError('');
+        }
+      } catch (error) {
+        if (!cancelled) setNotificationError(error.message);
+      } finally {
+        requestInFlight = false;
+      }
+    };
+
+    refreshNotifications();
+    const intervalId = window.setInterval(refreshNotifications, 30000);
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+    };
+  }, [token]);
+
+  useEffect(() => {
+    if (!notificationsOpen) return undefined;
+    const closeOnOutsideClick = (event) => {
+      if (!notificationMenuRef.current?.contains(event.target)) setNotificationsOpen(false);
+    };
+    const closeOnEscape = (event) => {
+      if (event.key === 'Escape') setNotificationsOpen(false);
+    };
+    document.addEventListener('mousedown', closeOnOutsideClick);
+    document.addEventListener('keydown', closeOnEscape);
+    return () => {
+      document.removeEventListener('mousedown', closeOnOutsideClick);
+      document.removeEventListener('keydown', closeOnEscape);
+    };
+  }, [notificationsOpen]);
+
+  useEffect(() => {
     const bayaOrders = orders.filter((order) => order.fundingModel === 'baya_demo');
     if (!token || user?.role === 'finance' || bayaOrders.length === 0) {
       setScoreAnalyses({});
@@ -285,9 +377,67 @@ function AuthenticatedApp() {
     return () => { cancelled = true; };
   }, [activePage, loadAttempt, token, user?.role]);
 
+  useEffect(() => {
+    if (!token || activePage !== 'history') return undefined;
+    let cancelled = false;
+    setTransactionsLoading(true);
+    setTransactionsError('');
+    apiRequest('/api/transactions', { token })
+      .then(({ transactions: loadedTransactions }) => {
+        if (!cancelled) setTransactions(loadedTransactions);
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          setTransactions([]);
+          setTransactionsError(error.message);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setTransactionsLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [activePage, loadAttempt, token]);
+
   function showNotice(message) {
     setNotice(message);
     window.setTimeout(() => setNotice(''), 3500);
+  }
+
+  async function openNotification(notification) {
+    if (!notification.readAt) {
+      try {
+        await apiRequest(`/api/notifications/${notification.id}/read`, {
+          token,
+          method: 'POST',
+        });
+        setNotifications((current) => current.map((item) => (
+          item.id === notification.id ? { ...item, readAt: new Date().toISOString() } : item
+        )));
+        setNotificationUnreadCount((count) => Math.max(0, count - 1));
+      } catch (error) {
+        showNotice(error.message);
+        return;
+      }
+    }
+    if (notification.orderReference) {
+      const order = orders.find((item) => item.id === notification.orderReference);
+      if (order) setSelectedOrderId(order.id);
+    }
+    setActivePage(notification.destination);
+    setNotificationsOpen(false);
+  }
+
+  async function markAllNotificationsRead() {
+    try {
+      await apiRequest('/api/notifications/read-all', { token, method: 'POST' });
+      setNotifications((current) => current.map((item) => (
+        item.readAt ? item : { ...item, readAt: new Date().toISOString() }
+      )));
+      setNotificationUnreadCount(0);
+      setNotificationError('');
+    } catch (error) {
+      setNotificationError(error.message);
+    }
   }
 
   function openRequest() {
@@ -307,6 +457,8 @@ function AuthenticatedApp() {
     sessionStorage.removeItem('arboun-token');
     setToken('');
     setOrders([]);
+    setTransactions([]);
+    setReceiptOperation(null);
     setReviewProofs([]);
     setReviewBayaOrders([]);
     setReviewError('');
@@ -608,14 +760,30 @@ function AuthenticatedApp() {
   }
 
   async function createShopLink(reference) {
-    setShopLink('');
     try {
-      const { token: shopToken } = await apiRequest(
+      const { token: shopToken, purpose, expiresAt } = await apiRequest(
         `/api/orders/${encodeURIComponent(reference)}/shop-link`,
         { token, method: 'POST' },
       );
-      setShopLink(`${window.location.origin}/shop/${shopToken}`);
-      showNotice('Lien boutique créé. Copiez-le et partagez-le avec l’acheteur.');
+      setShopLink({
+        url: `${window.location.origin}/shop/${shopToken}`,
+        purpose,
+        expiresAt,
+      });
+      showNotice(`Lien ${purpose === 'arboun' ? 'd’arboun' : 'de réception'} créé. Il expire dans 24 heures.`);
+    } catch (error) {
+      showNotice(error.message);
+    }
+  }
+
+  async function revokeShopLinks(reference) {
+    try {
+      const { revokedCount } = await apiRequest(
+        `/api/orders/${encodeURIComponent(reference)}/shop-link/revoke`,
+        { token, method: 'POST' },
+      );
+      setShopLink(null);
+      showNotice(revokedCount ? 'Les liens boutique actifs ont été révoqués.' : 'Aucun lien boutique actif à révoquer.');
     } catch (error) {
       showNotice(error.message);
     }
@@ -623,8 +791,51 @@ function AuthenticatedApp() {
 
   async function copyShopLink() {
     try {
-      await navigator.clipboard.writeText(shopLink);
+      await navigator.clipboard.writeText(shopLink.url);
       showNotice('Lien boutique copié.');
+    } catch (_error) {
+      showNotice('La copie automatique est indisponible. Sélectionnez le lien affiché pour le copier.');
+    }
+  }
+
+  async function createSupplierDeliveryQr(reference, lotNumber) {
+    try {
+      const { token: qrToken, expiresAt, amount } = await apiRequest(
+        `/api/orders/${encodeURIComponent(reference)}/lots/${lotNumber}/delivery-qr`,
+        { token, method: 'POST' },
+      );
+      setSupplierQr({
+        reference,
+        lotNumber,
+        amount,
+        expiresAt,
+        url: `${window.location.origin}/supplier-delivery/${qrToken}`,
+      });
+      showNotice(`QR du lot ${lotNumber} créé. Il expire dans 24 heures.`);
+    } catch (error) {
+      showNotice(error.message);
+    }
+  }
+
+  async function revokeSupplierDeliveryQr(reference, lotNumber) {
+    try {
+      const { revokedCount } = await apiRequest(
+        `/api/orders/${encodeURIComponent(reference)}/lots/${lotNumber}/delivery-qr/revoke`,
+        { token, method: 'POST' },
+      );
+      if (supplierQr?.reference === reference && supplierQr.lotNumber === lotNumber) {
+        setSupplierQr(null);
+      }
+      showNotice(revokedCount ? `QR du lot ${lotNumber} révoqué.` : 'Aucun QR actif à révoquer.');
+    } catch (error) {
+      showNotice(error.message);
+    }
+  }
+
+  async function copySupplierDeliveryQr() {
+    try {
+      await navigator.clipboard.writeText(supplierQr.url);
+      showNotice('Lien QR fournisseur copié.');
     } catch (_error) {
       showNotice('La copie automatique est indisponible. Sélectionnez le lien affiché pour le copier.');
     }
@@ -653,12 +864,15 @@ function AuthenticatedApp() {
         </a>
         <div className="workspace-label">{user?.role === 'finance' ? 'ESPACE FINANCEUR' : 'ESPACE ENTREPRENEUR'}</div>
         <nav className="main-nav" aria-label="Navigation principale">
-          {user?.role === 'finance' ? (
+          {user?.role === 'finance' ? <>
             <button className={activePage === 'review' ? 'nav-item active' : 'nav-item'} onClick={() => setActivePage('review')}>
               <span className="nav-icon">✓</span> Revue des preuves
               <span className="nav-count">{reviewProofs.length}</span>
             </button>
-          ) : <>
+            <button className={activePage === 'history' ? 'nav-item active' : 'nav-item'} onClick={() => setActivePage('history')}>
+              <span className="nav-icon">◷</span> Historique
+            </button>
+          </> : <>
             <button className={activePage === 'overview' ? 'nav-item active' : 'nav-item'} onClick={() => setActivePage('overview')}>
               <span className="nav-icon">⌂</span> Vue d’ensemble
             </button>
@@ -671,6 +885,9 @@ function AuthenticatedApp() {
             </button>
             <button className={activePage === 'wallet' ? 'nav-item active' : 'nav-item'} onClick={() => setActivePage('wallet')}>
               <span className="nav-icon">▣</span> Mon portefeuille
+            </button>
+            <button className={activePage === 'history' ? 'nav-item active' : 'nav-item'} onClick={() => setActivePage('history')}>
+              <span className="nav-icon">◷</span> Historique
             </button>
           </>}
         </nav>
@@ -692,7 +909,71 @@ function AuthenticatedApp() {
           <div className="breadcrumb">{user?.role === 'finance' ? 'Espace financeur' : 'Espace entrepreneur'} <span>/</span> {pageTitle(activePage)}</div>
           <div className="topbar-actions">
             <span className="demo-label"><i /> Données synchronisées</span>
-            <button className="notification-button" aria-label="Notifications" onClick={() => showNotice('Vous êtes à jour.')}>♧<i /></button>
+            <div className="notification-menu-wrap" ref={notificationMenuRef}>
+              <button
+                className="notification-button"
+                type="button"
+                aria-label={`Notifications${notificationUnreadCount ? `, ${notificationUnreadCount} non lues` : ''}`}
+                aria-expanded={notificationsOpen}
+                aria-controls="notification-panel"
+                onClick={() => {
+                  const opening = !notificationsOpen;
+                  setNotificationsOpen(opening);
+                  if (opening) {
+                    apiRequest('/api/notifications', { token })
+                      .then((result) => {
+                        setNotifications(result.notifications);
+                        setNotificationUnreadCount(result.unreadCount);
+                        setNotificationError('');
+                      })
+                      .catch((error) => setNotificationError(error.message));
+                  }
+                }}
+              >
+                ♧
+                {notificationUnreadCount > 0 && (
+                  <span className="notification-count">
+                    {notificationUnreadCount > 99 ? '99+' : notificationUnreadCount}
+                  </span>
+                )}
+              </button>
+              {notificationsOpen && (
+                <section className="notification-panel" id="notification-panel" aria-label="Notifications">
+                  <div className="notification-panel-header">
+                    <strong>Notifications</strong>
+                    <button
+                      type="button"
+                      disabled={notificationUnreadCount === 0}
+                      onClick={markAllNotificationsRead}
+                    >
+                      Tout marquer comme lu
+                    </button>
+                  </div>
+                  {notificationError && <p className="notification-error" role="alert">{notificationError}</p>}
+                  <div className="notification-list">
+                    {notifications.length === 0 && !notificationError ? (
+                      <p className="notification-empty">Aucune notification pour le moment.</p>
+                    ) : notifications.map((notification) => (
+                      <button
+                        key={notification.id}
+                        type="button"
+                        className={`notification-item${notification.readAt ? '' : ' unread'}`}
+                        onClick={() => openNotification(notification)}
+                      >
+                        <span className="notification-item-dot" aria-hidden="true" />
+                        <span className="notification-item-content">
+                          <strong>{notification.title}</strong>
+                          <span>{notification.message}</span>
+                          <time dateTime={notification.createdAt}>
+                            {new Date(notification.createdAt).toLocaleString('fr-FR')}
+                          </time>
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </section>
+              )}
+            </div>
             <div className="avatar avatar-small">BD</div>
           </div>
         </header>
@@ -724,7 +1005,7 @@ function AuthenticatedApp() {
               onCreate={openRequest}
               onOpenOrders={() => setActivePage('orders')}
               onOpenPassport={() => setActivePage('passport')}
-              onSelectOrder={(id) => { setSelectedOrderId(id); setShopLink(''); setActivePage('orders'); }}
+              onSelectOrder={(id) => { setSelectedOrderId(id); setShopLink(null); setSupplierQr(null); setActivePage('orders'); }}
             /> : <EmptyOrders error={dataError} onRetry={() => setLoadAttempt((attempt) => attempt + 1)} onCreate={openRequest} />
           )}
           {activePage === 'orders' && (
@@ -734,12 +1015,17 @@ function AuthenticatedApp() {
               progress={progress}
               currentStep={currentStep}
               onCreate={openRequest}
-              onSelect={(id) => { setSelectedOrderId(id); setShopLink(''); }}
+              onSelect={(id) => { setSelectedOrderId(id); setShopLink(null); setSupplierQr(null); }}
               onUpload={openProofUpload}
               onDownloadProof={downloadProof}
               onCreateShopLink={createShopLink}
+              onRevokeShopLinks={revokeShopLinks}
               onCopyShopLink={copyShopLink}
+              onCreateSupplierQr={createSupplierDeliveryQr}
+              onRevokeSupplierQr={revokeSupplierDeliveryQr}
+              onCopySupplierQr={copySupplierDeliveryQr}
               shopLink={shopLink}
+              supplierQr={supplierQr}
               proofError={proofError}
               onAcceptBayaOffer={acceptBayaOffer}
               scoreAnalysis={scoreAnalyses[selectedOrder.id]}
@@ -749,7 +1035,8 @@ function AuthenticatedApp() {
           {activePage === 'passport' && <PassportPage
             orders={orders}
             onCreate={openRequest}
-            onShare={() => showNotice('Passeport partagé avec la banque (simulation).')}
+            onPrint={() => window.print()}
+            onDownloadProof={downloadProof}
           />}
           {user?.role === 'entrepreneur' && activePage === 'wallet' && (
             <WalletPage
@@ -757,6 +1044,17 @@ function AuthenticatedApp() {
               loading={walletLoading}
               error={walletError}
               onRetry={() => setLoadAttempt((attempt) => attempt + 1)}
+              onOpenHistory={() => setActivePage('history')}
+            />
+          )}
+          {activePage === 'history' && (
+            <HistoryPage
+              transactions={transactions}
+              loading={transactionsLoading}
+              error={transactionsError}
+              role={user?.role}
+              onRetry={() => setLoadAttempt((attempt) => attempt + 1)}
+              onReceipt={setReceiptOperation}
             />
           )}
         </div>
@@ -766,6 +1064,12 @@ function AuthenticatedApp() {
         </footer>
       </main>
 
+      {receiptOperation && (
+        <ReceiptModal
+          operation={receiptOperation}
+          onClose={() => setReceiptOperation(null)}
+        />
+      )}
       <input ref={fileInput} className="visually-hidden" type="file" accept="image/jpeg,image/png,image/webp" onChange={submitProof} />
       <input ref={orderDocumentInput} className="visually-hidden" type="file" accept="image/jpeg,image/png,image/webp" capture="environment" onChange={submitOrderDocument} />
       {notice && <div className="toast" role="status">{notice}</div>}
@@ -854,7 +1158,7 @@ function AuthenticatedApp() {
 }
 
 function pageTitle(page) {
-  return ({ overview: 'Vue d’ensemble', orders: 'Mes commandes', passport: 'Mon passeport', wallet: 'Mon portefeuille', review: 'Revue des preuves' })[page];
+  return ({ overview: 'Vue d’ensemble', orders: 'Mes commandes', passport: 'Mon passeport', wallet: 'Mon portefeuille', history: 'Historique', review: 'Revue des preuves' })[page];
 }
 
 function PublicShopPage({ token }) {
@@ -904,8 +1208,13 @@ function PublicShopPage({ token }) {
     </section></main>;
   }
 
-  const canConfirmArboun = !shop.buyerArbounConfirmed;
-  const canConfirmReceipt = shop.approvedLotCount === 4 && !shop.receiptConfirmed;
+  const canConfirmArboun = shop.linkPurpose === 'arboun'
+    && !shop.linkUsed
+    && !shop.buyerArbounConfirmed;
+  const canConfirmReceipt = shop.linkPurpose === 'receipt'
+    && !shop.linkUsed
+    && shop.approvedLotCount === 4
+    && !shop.receiptConfirmed;
 
   return (
     <main className="shop-page">
@@ -914,6 +1223,9 @@ function PublicShopPage({ token }) {
         <div className="eyebrow">CONFIRMATION DE COMMANDE</div>
         <h1>{shop.title}</h1>
         <p className="shop-subtitle">{shop.expectedQuantity} {shop.itemType.toLowerCase()} · {shop.buyerName} · Réf. {shop.reference}</p>
+        <p className="shop-subtitle">
+          Lien à usage unique · expire le {new Intl.DateTimeFormat('fr-FR', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(shop.linkExpiresAt))}
+        </p>
 
         <div className="shop-details">
           <div><span>Montant de la commande</span><strong>{money(shop.amount)}</strong></div>
@@ -954,15 +1266,15 @@ function PublicShopPage({ token }) {
         </section>
 
         <div className="shop-status" role="status">
-          {!shop.buyerArbounConfirmed
-            ? 'L’arboun boutique n’est pas encore déclaré.'
-            : shop.receiptConfirmed
-              ? 'Réception confirmée ; la dernière étape de financement est débloquée (simulation).'
-              : shop.approvedLotCount === 4
-                ? 'Les quatre lots sont approuvés. Vous pouvez confirmer la réception.'
-               : shop.materialsReleased
-                 ? `Arboun déclaré à 450 DT ; les conditions sont réunies et 750 DT sont débloqués pour le lot 1. ${shop.approvedLotCount}/4 lots approuvés.`
-                 : `Arboun déclaré à 450 DT ; le financement attend encore les validations requises. ${shop.approvedLotCount}/4 lots approuvés.`}
+          {shop.linkUsed
+            ? 'Ce lien à usage unique a déjà servi pour sa confirmation.'
+            : shop.linkPurpose === 'arboun'
+              ? shop.buyerArbounConfirmed
+                ? 'L’arboun a déjà été confirmé. Ce lien ne peut pas confirmer la réception.'
+                : 'Ce lien permet uniquement de confirmer et bloquer l’arboun de 450 DT.'
+              : shop.receiptConfirmed
+                ? 'Réception confirmée ; la dernière étape de financement est débloquée (simulation).'
+                : 'Les quatre lots sont approuvés. Ce lien permet uniquement de confirmer la réception.'}
         </div>
 
         {error && <p className="form-error" role="alert">{error}</p>}
@@ -982,6 +1294,80 @@ function PublicShopPage({ token }) {
         </button>}
 
         <p className="shop-disclaimer">Paiements simulés à des fins de démonstration. Aucun transfert d’argent réel n’est effectué. Cette page ne nécessite pas de compte.</p>
+      </section>
+    </main>
+  );
+}
+
+function PublicSupplierDeliveryPage({ token }) {
+  const [delivery, setDelivery] = useState(null);
+  const [error, setError] = useState('');
+  const [busy, setBusy] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    apiRequest(`/api/public/supplier-delivery/${encodeURIComponent(token)}`)
+      .then(({ delivery: loadedDelivery }) => {
+        if (!cancelled) {
+          setDelivery(loadedDelivery);
+          setError('');
+        }
+      })
+      .catch((loadError) => {
+        if (!cancelled) setError(loadError.message);
+      });
+    return () => { cancelled = true; };
+  }, [token]);
+
+  async function confirmDelivery() {
+    setBusy(true);
+    setError('');
+    try {
+      const { delivery: confirmedDelivery } = await apiRequest(
+        `/api/public/supplier-delivery/${encodeURIComponent(token)}/confirm`,
+        { method: 'POST', body: JSON.stringify({}) },
+      );
+      setDelivery(confirmedDelivery);
+    } catch (requestError) {
+      setError(requestError.message);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  if (!delivery && !error) {
+    return <main className="shop-page"><section className="shop-card"><p>Chargement de la livraison…</p></section></main>;
+  }
+  if (!delivery) {
+    return <main className="shop-page"><section className="shop-card">
+      <a className="brand shop-brand" href="/"><span className="brand-mark">a</span><span>arboun<span className="brand-period">.</span></span></a>
+      <h1>QR fournisseur indisponible</h1><p role="alert">{error}</p>
+    </section></main>;
+  }
+
+  return (
+    <main className="shop-page">
+      <section className="shop-card">
+        <a className="brand shop-brand" href="/"><span className="brand-mark">a</span><span>arboun<span className="brand-period">.</span></span></a>
+        <div className="eyebrow">CONFIRMATION FOURNISSEUR</div>
+        <h1>Livraison des matières</h1>
+        <p className="shop-subtitle">{delivery.supplier} · Commande {delivery.orderReference}</p>
+        <div className="shop-details">
+          <div><span>Commande</span><strong>{delivery.orderTitle}</strong></div>
+          <div><span>Lot financé</span><strong>{delivery.lotNumber}/4 · {delivery.quantity} sacs</strong></div>
+          <div><span>Matières financées</span><strong>{money(delivery.amount)}</strong></div>
+          <div><span>QR valable jusqu’au</span><strong>{new Intl.DateTimeFormat('fr-FR', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(delivery.expiresAt))}</strong></div>
+        </div>
+        <div className="shop-status" role="status">
+          {delivery.confirmed
+            ? 'La livraison de matières est confirmée. Cette confirmation sert au suivi ; elle ne modifie aucun paiement.'
+            : 'En scannant ce QR, vous confirmez avoir livré les matières de ce lot à Baya.'}
+        </div>
+        {error && <p className="form-error" role="alert">{error}</p>}
+        {!delivery.confirmed && <button className="button button-primary shop-action" disabled={busy} onClick={confirmDelivery}>
+          {busy ? 'Confirmation…' : 'Confirmer la livraison des matières'}
+        </button>}
+        <p className="shop-disclaimer">QR à usage unique, sans compte fournisseur. Il expire après 24 h. Les versements affichés sont simulés et ne sont pas déclenchés par cette confirmation.</p>
       </section>
     </main>
   );
@@ -1263,9 +1649,7 @@ function ReviewPage({
 }
 
 function Overview({ activeOrders, orders, selectedOrder, progress, currentStep, onCreate, onOpenOrders, onOpenPassport, onSelectOrder }) {
-  const bankProgress = orders.filter((order) => (
-    order.status === 'Terminée' && (order.deliveredOnTime || order.fundingModel === 'baya_demo')
-  )).length;
+  const passport = passportMetrics(orders);
   const isBayaDemo = selectedOrder.fundingModel === 'baya_demo';
   const associatedAmount = isBayaDemo
     ? selectedOrder.fundedExposure
@@ -1301,9 +1685,9 @@ function Overview({ activeOrders, orders, selectedOrder, progress, currentStep, 
           <div className="stat-caption">Déclaré dans les demandes</div>
         </article>
         <article className="stat-card trust-stat">
-          <div className="stat-heading"><span>Passeport de fiabilité</span><span className="stat-icon blue">◈</span></div>
-          <strong>{bankProgress} <small className="score-out-of">/ 5</small></strong>
-          <div className="stat-caption">Commandes vers le crédit bancaire</div>
+          <div className="stat-heading"><span>Historique vérifié</span><span className="stat-icon blue">◈</span></div>
+          <strong>{passport.completedCount}</strong>
+          <div className="stat-caption">Commandes terminées</div>
         </article>
       </section>
 
@@ -1357,14 +1741,14 @@ function Overview({ activeOrders, orders, selectedOrder, progress, currentStep, 
 
         <aside className="panel passport-card">
           <div className="panel-header"><div><div className="eyebrow">VOTRE HISTORIQUE</div><h2>Passeport de fiabilité</h2></div><span className="passport-glyph">◈</span></div>
-          <p>Votre passeport se construira à partir d’un historique de commandes vérifié.</p>
-          <div className="score-display"><strong>—</strong><span>score non calculé</span><div className="score-ring"><span>◈</span></div></div>
-          <div className="score-bar"><span style={{ width: `${orders.length ? 0 : 0}%` }} /></div>
-          <div className="score-labels"><span>À construire</span><span>Excellent</span></div>
+          <p>Les indicateurs décrivent uniquement les faits enregistrés sur vos commandes.</p>
           <div className="passport-metrics">
-            <div><span>Commandes honorées</span><strong>{bankProgress} <small>/ 5</small></strong></div>
-            <div><span>Remboursements à temps</span><strong>Non suivi</strong></div>
+            <div><span>Commandes terminées</span><strong>{passport.completedCount}</strong></div>
+            <div><span>Livraisons à temps</span><strong>{passport.onTimeCount} / {passport.deliveredCount}</strong></div>
+            <div><span>Retards enregistrés</span><strong>{passport.lateCount}</strong></div>
+            <div><span>Litiges</span><strong>Non suivis</strong></div>
           </div>
+          <p className="passport-prototype-note">Ce passeport n’est ni une note de solvabilité ni une garantie de financement.</p>
           <button className="text-button passport-link" onClick={onOpenPassport}>Explorer mon passeport <span>→</span></button>
         </aside>
       </section>
@@ -1399,9 +1783,14 @@ function OrdersPage({
   onUpload,
   onDownloadProof,
   onCreateShopLink,
+  onRevokeShopLinks,
   onCopyShopLink,
+  onCreateSupplierQr,
+  onRevokeSupplierQr,
+  onCopySupplierQr,
   onAcceptBayaOffer,
   shopLink,
+  supplierQr,
   proofError,
   scoreAnalysis,
   scoreAnalysisError,
@@ -1484,28 +1873,74 @@ function OrdersPage({
           {isBayaDemo && selectedOrder.productionLots.length > 0 && <div className="production-lots">
             <strong>Production en quatre lots</strong>
             {selectedOrder.productionLots.map((lot) => (
-              <div className="production-lot-row" key={lot.lotNumber}>
-                <span>Lot {lot.lotNumber} · {lot.quantity} sacs · {money(lot.payoutAmount)} à Baya</span>
-                <span>{lot.status === 'approved'
-                  ? lot.decisionType === 'demo_advance'
-                    ? 'Approuvé · avance de démonstration'
-                    : 'Approuvé · 150 DT versés'
-                  : lot.status === 'pending_review'
-                    ? 'À vérifier'
-                    : lot.status === 'rejected'
-                      ? 'Photo refusée · à renvoyer'
-                      : selectedOrder.currentLotNumber === lot.lotNumber
-                        ? 'Photo attendue'
-                        : 'À venir'}</span>
-                <small>{lot.materialsReleased ? '750 DT de matières versés au fournisseur' : 'Matières en attente'}</small>
+              <div key={lot.lotNumber}>
+                <div className="production-lot-row">
+                  <span>Lot {lot.lotNumber} · {lot.quantity} sacs · {money(lot.payoutAmount)} à Baya</span>
+                  <span>{lot.status === 'approved'
+                    ? lot.decisionType === 'demo_advance'
+                      ? 'Approuvé · avance de démonstration'
+                      : 'Approuvé · 150 DT versés'
+                    : lot.status === 'pending_review'
+                      ? 'À vérifier'
+                      : lot.status === 'rejected'
+                        ? 'Photo refusée · à renvoyer'
+                        : selectedOrder.currentLotNumber === lot.lotNumber
+                          ? 'Photo attendue'
+                          : 'À venir'}</span>
+                  <small>{lot.supplierDeliveryConfirmed
+                    ? 'Livraison des matières confirmée par le fournisseur'
+                    : lot.materialsReleased
+                      ? '750 DT versés · livraison à confirmer'
+                      : 'Matières en attente'}</small>
+                </div>
+                {lot.materialsReleased && <div className="supplier-delivery-tools">
+                  <button
+                    className="button button-outline"
+                    disabled={isFinished || lot.supplierDeliveryConfirmed}
+                    onClick={() => onCreateSupplierQr(selectedOrder.id, lot.lotNumber)}
+                  >
+                    {lot.supplierDeliveryConfirmed ? 'Livraison confirmée' : 'Créer le QR fournisseur'}
+                  </button>
+                  <button
+                    className="button button-outline"
+                    disabled={lot.supplierDeliveryConfirmed}
+                    onClick={() => onRevokeSupplierQr(selectedOrder.id, lot.lotNumber)}
+                  >
+                    Révoquer le QR
+                  </button>
+                  {supplierQr?.reference === selectedOrder.id && supplierQr.lotNumber === lot.lotNumber && <div className="supplier-qr-panel">
+                    <QRCodeSVG value={supplierQr.url} size={132} title={`QR de livraison du lot ${lot.lotNumber}`} />
+                    <div className="supplier-qr-copy">
+                      <strong>Livraison du lot {lot.lotNumber} · {money(supplierQr.amount)}</strong>
+                      <span>Usage unique · expire le {new Intl.DateTimeFormat('fr-FR', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(supplierQr.expiresAt))}</span>
+                      <input aria-label={`Lien QR fournisseur du lot ${lot.lotNumber}`} readOnly value={supplierQr.url} onFocus={(event) => event.target.select()} />
+                      <button className="button button-outline" onClick={onCopySupplierQr}>Copier le lien</button>
+                    </div>
+                  </div>}
+                </div>}
               </div>
             ))}
           </div>}
           {isBayaDemo && <div className="shop-link-panel">
-            <div><strong>Lien de confirmation boutique</strong><span>La boutique peut confirmer l’arboun puis la réception sans compte.</span></div>
-            <button className="button button-outline" onClick={() => onCreateShopLink(selectedOrder.id)}>Créer un lien</button>
+            <div><strong>Lien de confirmation boutique</strong><span>Le lien correspond à l’étape disponible : arboun, puis réception après validation des quatre lots. Chaque lien est unique et expire après 24 h ; en créer un nouveau révoque les précédents.</span></div>
+            <button
+              className="button button-outline"
+              disabled={isFinished}
+              onClick={() => onCreateShopLink(selectedOrder.id)}
+            >
+              {isFinished ? 'Commande terminée' : 'Créer le lien disponible'}
+            </button>
+            <button
+              className="button button-outline"
+              onClick={() => onRevokeShopLinks(selectedOrder.id)}
+            >
+              Révoquer les liens actifs
+            </button>
             {shopLink && <div className="shop-link-copy">
-              <input aria-label="Lien public de la boutique" readOnly value={shopLink} onFocus={(event) => event.target.select()} />
+              <div>
+                <span>{shopLink.purpose === 'arboun' ? 'Confirmation de l’arboun' : 'Confirmation de la réception'} · expire le {new Intl.DateTimeFormat('fr-FR', { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(shopLink.expiresAt))}</span>
+                <input aria-label="Lien public de la boutique" readOnly value={shopLink.url} onFocus={(event) => event.target.select()} />
+              </div>
               <button className="button button-outline" onClick={onCopyShopLink}>Copier</button>
             </div>}
           </div>}
@@ -1547,49 +1982,74 @@ function OrdersPage({
   );
 }
 
-function PassportPage({ orders, onCreate, onShare }) {
-  const completedOrders = orders.filter((order) => order.status === 'Terminée');
-  const completed = completedOrders.length;
-  const deliveredOnTimeCount = completedOrders.filter((order) => order.deliveredOnTime).length;
-  const bankEligibleOrders = orders.filter((order) => (
-    order.status === 'Terminée'
-    && (order.deliveredOnTime || order.id === 'ARB-BAYA-001')
-  ));
-  const bankProgress = Math.min(bankEligibleOrders.length, 5);
-  const depositsDeclared = orders.filter((order) => order.deposit > 0).length;
+function PassportPage({ orders, onCreate, onPrint, onDownloadProof }) {
+  const metrics = passportMetrics(orders);
   return (
-    <>
+    <div className="passport-page">
       <section className="welcome-row inner-welcome">
-        <div><div className="eyebrow">CONFIANCE QUI GRANDIT</div><h1>Mon passeport</h1><p className="page-subtitle">Un historique de confiance, construit commande après commande.</p></div>
+        <div><div className="eyebrow">HISTORIQUE DE VOTRE ACTIVITÉ</div><h1>Mon passeport</h1><p className="page-subtitle">Des faits vérifiables, présentés sans score automatique.</p></div>
         <button className="button button-primary create-button" onClick={onCreate}><span className="plus">＋</span> Nouvelle demande</button>
       </section>
       <section className="passport-layout">
         <article className="panel passport-summary">
-          <div className="passport-summary-head"><div className="passport-large-glyph">◈</div><div><div className="eyebrow">PASSEPORT ARBOUN</div><h2>Mon activité</h2><p>Historique enregistré sur votre compte</p></div></div>
-          <div className="passport-score-row"><div><span>Commandes vers le crédit bancaire</span><strong>{bankProgress}<small> / 5</small></strong><span className="score-trend">{bankProgress} / 5 commandes vers le crédit bancaire</span></div><div className="score-ring large"><span>{bankProgress}<br />/ 5</span></div></div>
-          <div className="score-bar"><span style={{ width: `${bankProgress / 5 * 100}%` }} /></div>
-          <div className="passport-metrics passport-metrics-large"><div><span>Commandes honorées :</span><strong>{completed}</strong></div><div><span>Livraisons à temps :</span><strong>{deliveredOnTimeCount} <small>/ {completed}</small></strong></div><div><span>Arbouns déclarés</span><strong>{depositsDeclared}</strong></div></div>
-          <button className="button button-outline passport-share" onClick={onShare}>Partager avec une banque <span>↗</span></button>
+          <div className="passport-summary-head"><div className="passport-large-glyph">◈</div><div><div className="eyebrow">PASSEPORT ARBOUN</div><h2>Faits enregistrés</h2><p>Calculés depuis les commandes terminées de votre compte</p></div></div>
+          <div className="passport-metrics passport-metrics-large passport-facts">
+            <div><span>Commandes terminées</span><strong>{metrics.completedCount}</strong></div>
+            <div><span>Livraisons documentées</span><strong>{metrics.deliveredCount}</strong></div>
+            <div><span>Livraisons à temps</span><strong>{metrics.onTimeCount}</strong></div>
+            <div><span>Retards documentés</span><strong>{metrics.lateCount}</strong></div>
+            <div><span>Date de livraison absente</span><strong>{metrics.missingDeliveryDateCount}</strong></div>
+            <div><span>Litiges</span><strong>Non suivis</strong></div>
+          </div>
+          <button className="button button-outline passport-print-action" onClick={onPrint}>Imprimer / enregistrer en PDF</button>
         </article>
         <article className="panel passport-explainer">
-          <div className="eyebrow">COMMENT ÇA MARCHE</div><h2>Votre expérience compte</h2>
+          <div className="eyebrow">À LIRE AVANT DE PARTAGER</div><h2>Des indicateurs, pas une décision</h2>
           <ul className="passport-rules">
-            <li>Chaque commande livrée et réglée ajoute une ligne à votre passeport.</li>
-            <li>À 5 commandes honorées, vous pouvez partager votre dossier avec une banque.</li>
-            <li>Vous décidez avec qui le partager.</li>
+            <li>Seules les commandes marquées terminées alimentent les indicateurs de livraison.</li>
+            <li>Un retard est calculé entre la date réelle de livraison et la date prévue.</li>
+            <li>Les litiges ne sont pas suivis dans cette version ; leur absence ne peut donc pas être déduite.</li>
+            <li>Vous choisissez si vous imprimez ce récapitulatif et à qui vous le transmettez.</li>
           </ul>
-          <p className="passport-prototype-note">Prototype : données de démonstration.</p>
+          <p className="passport-prototype-note">Le nombre de commandes et les délais ne constituent ni une note de solvabilité ni une garantie ou une décision de financement.</p>
         </article>
       </section>
       <section className="panel passport-history">
-        <div className="panel-header"><div><div className="eyebrow">VOTRE PARCOURS</div><h2>Historique des commandes</h2></div></div>
-        {orders.map((order) => <div className="history-row" key={order.id}><span className={`history-check ${order.status === 'Terminée' ? 'complete' : ''}`}>{order.status === 'Terminée' ? '✓' : '◷'}</span><div><strong>{order.title}</strong><small>{order.id} · {order.supplier}{order.deliveredAt ? ` · livrée le ${order.deliveredAt}` : ''}</small></div><span className={`pill ${order.status === 'Terminée' ? 'pill-done' : 'pill-progress'}`}><i /> {order.deliveredOnTime ? 'Livrée à temps' : order.status}</span></div>)}
+        <div className="panel-header"><div><div className="eyebrow">ÉLÉMENTS JUSTIFICATIFS</div><h2>Commandes terminées</h2></div></div>
+        {metrics.completedOrders.length === 0
+          ? <p className="passport-empty">Aucune commande terminée n’est enregistrée pour le moment.</p>
+          : metrics.completedOrders.map((order) => (
+            <article className="passport-evidence" key={order.id}>
+              <div className="passport-evidence-heading">
+                <div><strong>{order.title}</strong><small>{order.id} · {order.supplier}</small></div>
+                <span className="pill pill-done"><i /> Terminée</span>
+              </div>
+              <div className="passport-evidence-facts">
+                <span>Date prévue : <strong>{formatPassportDate(order.deliveryDate)}</strong></span>
+                <span>Date réelle : <strong>{formatPassportDate(order.deliveredAt)}</strong></span>
+                <span>Résultat : <strong>{!order.deliveredAt
+                  ? 'Livraison non documentée'
+                  : order.deliveryDelayDays > 0
+                    ? `${order.deliveryDelayDays} jour${order.deliveryDelayDays === 1 ? '' : 's'} de retard`
+                    : 'Livrée à temps'}</strong></span>
+                <span>Réception boutique : <strong>{order.receiptConfirmedAt
+                  ? `confirmée le ${formatPassportDate(order.receiptConfirmedAt)}`
+                  : 'non renseignée'}</strong></span>
+              </div>
+              <div className="passport-evidence-proof">
+                {order.proof
+                  ? <><span>Dernière preuve : {order.proof.name} · {proofStatusLabel(order.proof.status)}</span>
+                    <button className="text-button" onClick={() => onDownloadProof(order.proof, order.id)}>Télécharger la preuve <span>↓</span></button></>
+                  : <span>Aucune preuve photographique enregistrée pour cette commande.</span>}
+              </div>
+            </article>
+          ))}
       </section>
-    </>
+    </div>
   );
 }
 
-function WalletPage({ portfolio, loading, error, onRetry }) {
+function WalletPage({ portfolio, loading, error, onRetry, onOpenHistory }) {
   const totals = portfolio?.totals ?? {};
   const cards = [
     ['Reçu par moi', totals.receivedByMe],
@@ -1602,6 +2062,7 @@ function WalletPage({ portfolio, loading, error, onRetry }) {
     <>
       <section className="welcome-row inner-welcome">
         <div><div className="eyebrow">SUIVI DES PAIEMENTS</div><h1>Mon portefeuille</h1><p className="page-subtitle">Un suivi en lecture seule des paiements simulés et de l’état de vos dossiers.</p></div>
+        <button className="button button-outline" onClick={onOpenHistory}>Journal complet <span>→</span></button>
       </section>
       {error && <div className="wallet-load-error" role="alert">
         <p>Impossible de charger le portefeuille : {error}</p>
@@ -1637,6 +2098,102 @@ function WalletPage({ portfolio, loading, error, onRetry }) {
       {!loading && !error && !portfolio && <p className="wallet-empty">Le portefeuille est indisponible.</p>}
       <p className="wallet-disclaimer">Lecture seule · aucune opération réelle · les montants proviennent du journal des paiements simulés et de l’état du dossier, jamais de l’analyse.</p>
     </>
+  );
+}
+
+function HistoryPage({ transactions, loading, error, onRetry, onReceipt, role }) {
+  const isFinance = role === 'finance';
+  return (
+    <>
+      <section className="welcome-row inner-welcome">
+        <div>
+          <div className="eyebrow">JOURNAL DES OPÉRATIONS</div>
+          <h1>{isFinance ? 'Historique financier' : 'Mon historique'}</h1>
+          <p className="page-subtitle">
+            {isFinance
+              ? 'Consultez les opérations simulées de toutes les commandes.'
+              : 'Retrouvez les opérations liées à vos commandes et leurs reçus.'}
+          </p>
+        </div>
+      </section>
+      {error && <div className="wallet-load-error" role="alert">
+        <p>Impossible de charger l’historique : {error}</p>
+        <button className="button button-outline" onClick={onRetry}>Réessayer</button>
+      </div>}
+      {loading && <p className="wallet-loading" role="status">Chargement de l’historique…</p>}
+      {!loading && !error && transactions.length === 0 && (
+        <section className="panel history-empty">
+          <strong>Aucune opération enregistrée</strong>
+          <span>Les opérations apparaîtront ici au fur et à mesure de l’avancement des commandes.</span>
+        </section>
+      )}
+      {!error && transactions.length > 0 && (
+        <section className="panel history-panel">
+          <div className="panel-header">
+            <div><div className="eyebrow">REGISTRE SIMULÉ</div><h2>{transactions.length} opération{transactions.length > 1 ? 's' : ''}</h2></div>
+          </div>
+          <div className="wallet-table-wrap">
+            <table className="wallet-table history-table">
+              <thead><tr><th>Date</th><th>Commande</th><th>Opération</th><th>Partie concernée</th><th>Montant</th><th>Statut</th><th>Reçu</th></tr></thead>
+              <tbody>{transactions.map((transaction) => (
+                <tr key={transaction.id}>
+                  <td>{transaction.date
+                    ? new Intl.DateTimeFormat('fr-FR', { day: '2-digit', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' })
+                      .format(new Date(transaction.date))
+                    : '—'}</td>
+                  <td><strong>{transaction.orderTitle}</strong><small>{transaction.orderReference}</small></td>
+                  <td>
+                    <strong>{transaction.label}</strong>
+                    <small>OP-{String(transaction.id).padStart(6, '0')}</small>
+                    <small>{transaction.simulatedLabel}</small>
+                  </td>
+                  <td><strong>{transaction.counterparty}</strong><small>{transaction.partnerLabel}</small></td>
+                  <td className={transaction.signedAmount < 0 ? 'history-amount outgoing' : 'history-amount'}>
+                    {transaction.signedAmount > 0 ? '+' : ''}{money(transaction.signedAmount)}
+                  </td>
+                  <td><span className="wallet-operation-status">{transaction.status}</span></td>
+                  <td><button className="receipt-button" onClick={() => onReceipt(transaction)}>Voir</button></td>
+                </tr>
+              ))}</tbody>
+            </table>
+          </div>
+          <p className="wallet-disclaimer">Montants issus du journal des opérations simulées ; aucun transfert bancaire réel n’est effectué.</p>
+        </section>
+      )}
+    </>
+  );
+}
+
+function ReceiptModal({ operation, onClose }) {
+  const date = operation.date
+    ? new Intl.DateTimeFormat('fr-FR', { dateStyle: 'long', timeStyle: 'short' }).format(new Date(operation.date))
+    : 'Date indisponible';
+
+  return (
+    <div className="receipt-backdrop" onMouseDown={(event) => { if (event.target === event.currentTarget) onClose(); }}>
+      <section className="receipt-dialog" role="dialog" aria-modal="true" aria-labelledby="receipt-title">
+        <div className="receipt-heading">
+          <div><span className="eyebrow">ARBOUN · SUIVI FINANCIER</span><h2 id="receipt-title">Reçu d’opération simulée</h2></div>
+          <button className="modal-close receipt-close" aria-label="Fermer le reçu" onClick={onClose}>×</button>
+        </div>
+        <p className="receipt-id">Référence opération <strong>OP-{String(operation.id).padStart(6, '0')}</strong></p>
+        <dl className="receipt-details">
+          <div><dt>Date</dt><dd>{date}</dd></div>
+          <div><dt>Commande</dt><dd>{operation.orderTitle} · {operation.orderReference}</dd></div>
+          <div><dt>Opération</dt><dd>{operation.label}</dd></div>
+          <div><dt>Partie concernée</dt><dd>{operation.counterparty}</dd></div>
+          <div><dt>Montant</dt><dd>{money(operation.amount)}</dd></div>
+          <div><dt>Statut</dt><dd>{operation.status}</dd></div>
+        </dl>
+        <p className="receipt-disclaimer">
+          Ce document confirme l’enregistrement d’une opération simulée dans Arboun. Il ne constitue pas un reçu bancaire ni une preuve de transfert réel.
+        </p>
+        <div className="receipt-actions">
+          <button className="button button-outline" onClick={onClose}>Fermer</button>
+          <button className="button button-primary" onClick={() => window.print()}>Imprimer / enregistrer en PDF</button>
+        </div>
+      </section>
+    </div>
   );
 }
 

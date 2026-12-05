@@ -58,7 +58,11 @@ test('API end-to-end avec MySQL', {
     const [existingVisionCacheHitColumn] = await connection.query("SHOW COLUMNS FROM order_proofs LIKE 'vision_cache_hit'");
     const [existingVisionCacheTable] = await connection.query("SHOW TABLES LIKE 'vision_analysis_cache'");
     const [existingScoreProfilesTable] = await connection.query("SHOW TABLES LIKE 'buyer_score_profiles'");
+    const [existingShopLinksTable] = await connection.query("SHOW TABLES LIKE 'shop_confirmation_links'");
+    const [existingSupplierDeliveryQrTable] = await connection.query("SHOW TABLES LIKE 'supplier_delivery_qrs'");
+    const [existingNotificationsTable] = await connection.query("SHOW TABLES LIKE 'notifications'");
     const [existingLotDecisionTypeColumn] = await connection.query("SHOW COLUMNS FROM order_production_lots LIKE 'decision_type'");
+    const [existingPaymentStatusColumn] = await connection.query("SHOW COLUMNS FROM simulated_payments LIKE 'status'");
     const [paymentEventTypeColumn] = await connection.query("SHOW COLUMNS FROM simulated_payments LIKE 'event_type'");
     const [paymentUniqueIndex] = await connection.query("SHOW INDEX FROM simulated_payments WHERE Key_name = 'uq_simulated_payments_order_event'");
     assert.ok(
@@ -68,17 +72,19 @@ test('API end-to-end avec MySQL', {
         && existingOfferAcceptanceColumn.length && existingFinanceApprovalColumn.length
         && existingVisionErrorColumn.length && existingVisionCacheHitColumn.length
         && existingVisionCacheTable.length && existingScoreProfilesTable.length
+        && existingShopLinksTable.length && existingSupplierDeliveryQrTable.length
+        && existingNotificationsTable.length && existingPaymentStatusColumn.length
         && existingLotDecisionTypeColumn.length
         && paymentEventTypeColumn[0]?.Type.includes('arboun_released')
         && paymentUniqueIndex.some((index) => Number(index.Non_unique) === 0),
-      'Appliquez backend/schema.sql ou les migrations 001 à 010 avant les tests.',
+      'Appliquez backend/schema.sql ou les migrations 001 à 014 avant les tests.',
     );
     await connection.query('SELECT id FROM order_proofs LIMIT 0');
     await connection.release();
   } catch (error) {
     connection.release();
     await db.end();
-    throw new Error(`MySQL est joignable, mais le schéma Arboun est absent ou incomplet. Appliquez backend/schema.sql ou les migrations 001 à 010. Détail : ${error.code || error.message}`);
+    throw new Error(`MySQL est joignable, mais le schéma Arboun est absent ou incomplet. Appliquez backend/schema.sql ou les migrations 001 à 014. Détail : ${error.code || error.message}`);
   }
 
   try {
@@ -123,6 +129,7 @@ test('API end-to-end avec MySQL', {
 
       const unauthorized = await request('/api/orders');
       assert.equal(unauthorized.status, 401);
+      assert.equal((await request('/api/transactions')).status, 401);
 
       const financeLogin = await request('/api/login', {
         method: 'POST',
@@ -134,6 +141,10 @@ test('API end-to-end avec MySQL', {
       assert.equal((await financeMe.json()).user.role, 'finance');
       assert.equal((await request('/api/wallet', { token: financeAuth.token })).status, 403);
       tokens = { entrepreneur: entrepreneurAuth.token, finance: financeAuth.token };
+      const entrepreneurNotifications = await request('/api/notifications', { token: tokens.entrepreneur });
+      assert.deepEqual((await entrepreneurNotifications.json()).notifications, []);
+      const financeNotifications = await request('/api/notifications', { token: tokens.finance });
+      assert.deepEqual((await financeNotifications.json()).notifications, []);
 
       const financeCannotCreateOrder = await request('/api/orders', {
         token: financeAuth.token,
@@ -236,6 +247,27 @@ test('API end-to-end avec MySQL', {
       assert.equal(order.status, 'review');
       assert.equal(order.itemType, 'Sacs tissés');
       assert.equal(order.expectedQuantity, 12);
+
+      const financeNotificationsResponse = await request('/api/notifications', { token: tokens.finance });
+      const financeNotificationData = await financeNotificationsResponse.json();
+      const createdOrderNotification = financeNotificationData.notifications.find(
+        (notification) => notification.orderReference === order.id,
+      );
+      assert.equal(createdOrderNotification.title, 'Nouvelle commande à examiner');
+      assert.equal(createdOrderNotification.destination, 'review');
+      assert.equal(financeNotificationData.unreadCount, 1);
+      const otherNotifications = await request('/api/notifications', { token: tokens.otherEntrepreneur });
+      assert.deepEqual((await otherNotifications.json()).notifications, []);
+      await request(`/api/notifications/${createdOrderNotification.id}/read`, {
+        token: tokens.otherEntrepreneur,
+        method: 'POST',
+      });
+      assert.equal((await (await request('/api/notifications', { token: tokens.finance })).json()).unreadCount, 1);
+      await request(`/api/notifications/${createdOrderNotification.id}/read`, {
+        token: tokens.finance,
+        method: 'POST',
+      });
+      assert.equal((await (await request('/api/notifications', { token: tokens.finance })).json()).unreadCount, 0);
 
       const lowerAmountResponse = await request('/api/orders', {
         token: tokens.entrepreneur,
@@ -361,6 +393,11 @@ test('API end-to-end avec MySQL', {
       assert.equal(proof.status, 'pending_review');
       assert.equal(proof.visionStatus, 'not_requested');
       assert.equal(visionCalls, 0);
+      const proofNotifications = await request('/api/notifications', { token: tokens.finance });
+      assert.ok((await proofNotifications.json()).notifications.some(
+        (notification) => notification.title === 'Nouvelle preuve à examiner'
+          && notification.orderReference === orderReference,
+      ));
 
       const duplicateUpload = await upload();
       assert.equal(duplicateUpload.status, 409);
@@ -406,6 +443,11 @@ test('API end-to-end avec MySQL', {
       });
       assert.equal(rejected.status, 200);
       assert.equal((await rejected.json()).order.stage, 0);
+      const entrepreneurProofNotifications = await request('/api/notifications', { token: tokens.entrepreneur });
+      assert.ok((await entrepreneurProofNotifications.json()).notifications.some(
+        (notification) => notification.title === 'Preuve refusée'
+          && notification.orderReference === orderReference,
+      ));
 
       const afterRejection = await request('/api/orders', { token: tokens.entrepreneur });
       const rejectedOrder = (await afterRejection.json()).orders.find((item) => item.id === orderReference);
@@ -516,12 +558,18 @@ test('API end-to-end avec MySQL', {
         method: 'POST',
       });
       assert.equal(linkResponse.status, 200);
-      const { token: shopToken } = await linkResponse.json();
-      assert.match(shopToken, /^[A-Za-z0-9_-]{43}$/);
-      const publicRoute = `/api/public/shop/${shopToken}`;
-      const publicBefore = await request(publicRoute);
+      const { token: expiredToken, purpose, expiresAt } = await linkResponse.json();
+      assert.equal(purpose, 'arboun');
+      assert.match(expiredToken, /^[A-Za-z0-9_-]{43}$/);
+      const expiryMs = Date.parse(expiresAt);
+      assert.ok(expiryMs - Date.now() >= 23 * 60 * 60 * 1000);
+      assert.ok(expiryMs - Date.now() <= 25 * 60 * 60 * 1000);
+      const expiredRoute = `/api/public/shop/${expiredToken}`;
+      const publicBefore = await request(expiredRoute);
       assert.equal(publicBefore.status, 200);
       const initialShop = (await publicBefore.json()).shop;
+      assert.equal(initialShop.linkPurpose, 'arboun');
+      assert.equal(initialShop.linkUsed, false);
       assert.equal(initialShop.amount, 4500);
       assert.equal(initialShop.deposit, 0);
       assert.equal(initialShop.remainingAmount, 4050);
@@ -530,6 +578,40 @@ test('API end-to-end avec MySQL', {
       assert.equal(Object.prototype.hasOwnProperty.call(initialShop, 'sellerNetAmount'), false);
       assert.equal(initialShop.productionLots.length, 4);
       assert.equal((await request(`/api/public/shop/${randomBytes(32).toString('base64url')}`)).status, 404);
+      await db.query(
+        'UPDATE shop_confirmation_links SET expires_at = DATE_SUB(UTC_TIMESTAMP(), INTERVAL 1 SECOND) WHERE token_hash = ?',
+        [createHash('sha256').update(expiredToken).digest('hex')],
+      );
+      assert.equal((await request(expiredRoute)).status, 404);
+      assert.equal((await request(`${expiredRoute}/confirm-arboun`, { method: 'POST' })).status, 404);
+
+      const revokedLinkResponse = await request(`/api/orders/${bayaReference}/shop-link`, {
+        token: tokens.entrepreneur,
+        method: 'POST',
+      });
+      const { token: revokedToken } = await revokedLinkResponse.json();
+      const revokeResponse = await request(`/api/orders/${bayaReference}/shop-link/revoke`, {
+        token: tokens.entrepreneur,
+        method: 'POST',
+      });
+      assert.equal(revokeResponse.status, 200);
+      assert.equal((await revokeResponse.json()).revokedCount, 1);
+      assert.equal((await request(`/api/public/shop/${revokedToken}`)).status, 404);
+
+      const rotatedLinkResponse = await request(`/api/orders/${bayaReference}/shop-link`, {
+        token: tokens.entrepreneur,
+        method: 'POST',
+      });
+      const { token: rotatedToken } = await rotatedLinkResponse.json();
+      const activeLinkResponse = await request(`/api/orders/${bayaReference}/shop-link`, {
+        token: tokens.entrepreneur,
+        method: 'POST',
+      });
+      assert.equal(activeLinkResponse.status, 200);
+      const { token: shopToken } = await activeLinkResponse.json();
+      assert.notEqual(shopToken, rotatedToken);
+      assert.equal((await request(`/api/public/shop/${rotatedToken}`)).status, 404);
+      const publicRoute = `/api/public/shop/${shopToken}`;
       const initialOrdersResponse = await request('/api/orders', { token: tokens.entrepreneur });
       const initialOrders = (await initialOrdersResponse.json()).orders;
       const initialBayaOrder = initialOrders.find((item) => item.id === bayaReference);
@@ -588,18 +670,33 @@ test('API end-to-end avec MySQL', {
         });
       };
       assert.equal((await uploadLotPhoto()).status, 409);
+      assert.equal((await request(`/api/orders/${bayaReference}/lots/1/delivery-qr`, {
+        token: tokens.entrepreneur,
+        method: 'POST',
+      })).status, 409);
 
       const arbounConfirmation = await request(`${publicRoute}/confirm-arboun`, { method: 'POST' });
       assert.equal(arbounConfirmation.status, 200);
       const confirmedShop = (await arbounConfirmation.json()).shop;
+      assert.equal(confirmedShop.linkUsed, true);
       assert.equal(confirmedShop.deposit, 450);
       assert.equal(confirmedShop.materialsReleased, false);
       assert.equal(confirmedShop.stage, 0);
-      assert.equal((await request(`${publicRoute}/confirm-arboun`, { method: 'POST' })).status, 200);
+      const arbounNotificationsResponse = await request('/api/notifications', { token: tokens.entrepreneur });
+      assert.ok((await arbounNotificationsResponse.json()).notifications.some(
+        (notification) => notification.title === 'Arboun confirmé'
+          && notification.orderReference === bayaReference,
+      ));
+      assert.equal((await request(`${publicRoute}/confirm-arboun`, { method: 'POST' })).status, 409);
+      const earlyReceiptLink = await request(`/api/orders/${bayaReference}/shop-link`, {
+        token: tokens.entrepreneur,
+        method: 'POST',
+      });
+      assert.equal(earlyReceiptLink.status, 409);
       const arbounOnlyUpload = await uploadLotPhoto();
       assert.equal(arbounOnlyUpload.status, 409);
       assert.match((await arbounOnlyUpload.json()).error, /acceptation de l’offre, blocage de l’arboun et approbation du financeur/);
-      assert.equal((await request(`${publicRoute}/confirm-receipt`, { method: 'POST' })).status, 409);
+      assert.equal((await request(`${publicRoute}/confirm-receipt`, { method: 'POST' })).status, 404);
       const arbounOnlyDossiers = await request('/api/review/baya-orders', { token: tokens.finance });
       const arbounOnlyDossier = (await arbounOnlyDossiers.json()).orders.find((item) => item.reference === bayaReference);
       assert.equal(arbounOnlyDossier.fundedExposure, 0);
@@ -628,6 +725,11 @@ test('API end-to-end avec MySQL', {
       });
       assert.equal(dossierApproval.status, 200);
       assert.equal((await dossierApproval.json()).materialsReleased, true);
+      const financeApprovalNotifications = await request('/api/notifications', { token: tokens.entrepreneur });
+      assert.ok((await financeApprovalNotifications.json()).notifications.some(
+        (notification) => notification.title === 'Dossier Baya approuvé'
+          && notification.orderReference === bayaReference,
+      ));
       const repeatedDossierApproval = await request(`/api/review/baya-orders/${bayaReference}/approve`, {
         token: tokens.finance,
         method: 'POST',
@@ -642,8 +744,104 @@ test('API end-to-end avec MySQL', {
       assert.equal(firstRelease.buyerArbounConfirmed, true);
       assert.equal(firstRelease.financeApproved, true);
       const firstReleaseOrders = await request('/api/orders', { token: tokens.entrepreneur });
-      assert.equal((await firstReleaseOrders.json()).orders.find((item) => item.id === bayaReference).materialsReleasedAmount, 750);
-      assert.equal((await request(`${publicRoute}/confirm-arboun`, { method: 'POST' })).status, 200);
+      const releasedOrder = (await firstReleaseOrders.json()).orders.find((item) => item.id === bayaReference);
+      assert.equal(releasedOrder.materialsReleasedAmount, 750);
+      assert.equal(releasedOrder.productionLots.find((lot) => lot.lotNumber === 1).supplierDeliveryConfirmed, false);
+      const financeTransactionsResponse = await request('/api/transactions', { token: tokens.finance });
+      const financeTransactions = (await financeTransactionsResponse.json()).transactions;
+      const recordedArboun = financeTransactions.find(
+        (transaction) => transaction.orderReference === bayaReference && transaction.eventType === 'arboun_locked',
+      );
+      assert.ok(recordedArboun);
+      assert.equal(recordedArboun.status, 'Bloqué en séquestre');
+      assert.equal(recordedArboun.counterparty, integrationBuyerName);
+      assert.equal(typeof recordedArboun.id, 'number');
+      assert.equal(typeof recordedArboun.date, 'string');
+      const otherTransactionsResponse = await request('/api/transactions', { token: tokens.otherEntrepreneur });
+      assert.equal((await otherTransactionsResponse.json()).transactions.some(
+        (transaction) => transaction.orderReference === bayaReference,
+      ), false);
+
+      const expiredQrResponse = await request(`/api/orders/${bayaReference}/lots/1/delivery-qr`, {
+        token: tokens.entrepreneur,
+        method: 'POST',
+      });
+      assert.equal(expiredQrResponse.status, 200);
+      const { token: expiredQrToken, expiresAt: qrExpiresAt } = await expiredQrResponse.json();
+      assert.ok(Date.parse(qrExpiresAt) - Date.now() >= 23 * 60 * 60 * 1000);
+      assert.ok(Date.parse(qrExpiresAt) - Date.now() <= 25 * 60 * 60 * 1000);
+      const expiredQrRoute = `/api/public/supplier-delivery/${expiredQrToken}`;
+      const expiredQrHash = createHash('sha256').update(expiredQrToken).digest('hex');
+      await db.query(
+        'UPDATE supplier_delivery_qrs SET expires_at = DATE_SUB(UTC_TIMESTAMP(3), INTERVAL 1 SECOND) WHERE token_hash = ?',
+        [expiredQrHash],
+      );
+      assert.equal((await request(expiredQrRoute)).status, 404);
+      assert.equal((await request(`${expiredQrRoute}/confirm`, { method: 'POST' })).status, 404);
+
+      const revokedQrResponse = await request(`/api/orders/${bayaReference}/lots/1/delivery-qr`, {
+        token: tokens.entrepreneur,
+        method: 'POST',
+      });
+      const { token: revokedQrToken } = await revokedQrResponse.json();
+      const revokeQrResponse = await request(`/api/orders/${bayaReference}/lots/1/delivery-qr/revoke`, {
+        token: tokens.entrepreneur,
+        method: 'POST',
+      });
+      assert.equal(revokeQrResponse.status, 200);
+      assert.equal((await revokeQrResponse.json()).revokedCount, 1);
+      assert.equal((await request(`/api/public/supplier-delivery/${revokedQrToken}`)).status, 404);
+
+      const rotatedQrResponse = await request(`/api/orders/${bayaReference}/lots/1/delivery-qr`, {
+        token: tokens.entrepreneur,
+        method: 'POST',
+      });
+      const { token: rotatedQrToken } = await rotatedQrResponse.json();
+      const activeQrResponse = await request(`/api/orders/${bayaReference}/lots/1/delivery-qr`, {
+        token: tokens.entrepreneur,
+        method: 'POST',
+      });
+      assert.equal(activeQrResponse.status, 200);
+      const { token: activeQrToken, amount: qrAmount } = await activeQrResponse.json();
+      assert.notEqual(activeQrToken, rotatedQrToken);
+      const activeQrRoute = `/api/public/supplier-delivery/${activeQrToken}`;
+      assert.equal((await request(`/api/public/supplier-delivery/${rotatedQrToken}`)).status, 404);
+      const [paymentsBeforeQrConfirmation] = await db.query(
+        'SELECT COUNT(*) AS count, COALESCE(SUM(amount), 0) AS total FROM simulated_payments WHERE order_id = ?',
+        [bayaRows[0].id],
+      );
+      const publicDelivery = await request(activeQrRoute);
+      assert.equal(publicDelivery.status, 200);
+      const { delivery: pendingDelivery } = await publicDelivery.json();
+      assert.equal(pendingDelivery.orderReference, bayaReference);
+      assert.equal(pendingDelivery.lotNumber, 1);
+      assert.equal(pendingDelivery.amount, qrAmount);
+      assert.equal(pendingDelivery.confirmed, false);
+      const deliveryConfirmation = await request(`${activeQrRoute}/confirm`, { method: 'POST' });
+      assert.equal(deliveryConfirmation.status, 200);
+      const { delivery: confirmedDelivery } = await deliveryConfirmation.json();
+      assert.equal(confirmedDelivery.confirmed, true);
+      const supplierNotificationsResponse = await request('/api/notifications', { token: tokens.entrepreneur });
+      assert.ok((await supplierNotificationsResponse.json()).notifications.some(
+        (notification) => notification.title === 'Livraison fournisseur confirmée'
+          && notification.orderReference === bayaReference,
+      ));
+      assert.equal((await request(`${activeQrRoute}/confirm`, { method: 'POST' })).status, 409);
+      assert.equal((await request(`/api/orders/${bayaReference}/lots/1/delivery-qr`, {
+        token: tokens.entrepreneur,
+        method: 'POST',
+      })).status, 409);
+      const [paymentsAfterQrConfirmation] = await db.query(
+        'SELECT COUNT(*) AS count, COALESCE(SUM(amount), 0) AS total FROM simulated_payments WHERE order_id = ?',
+        [bayaRows[0].id],
+      );
+      assert.equal(Number(paymentsAfterQrConfirmation[0].count), Number(paymentsBeforeQrConfirmation[0].count));
+      assert.equal(Number(paymentsAfterQrConfirmation[0].total), Number(paymentsBeforeQrConfirmation[0].total));
+      const trackedOrderResponse = await request('/api/orders', { token: tokens.entrepreneur });
+      const trackedOrder = (await trackedOrderResponse.json()).orders.find((item) => item.id === bayaReference);
+      assert.equal(trackedOrder.productionLots.find((lot) => lot.lotNumber === 1).supplierDeliveryConfirmed, true);
+
+      assert.equal((await request(`${publicRoute}/confirm-arboun`, { method: 'POST' })).status, 409);
       const [lotOneRows] = await db.query(
         'SELECT id FROM order_production_lots WHERE order_id = ? AND lot_number = 1',
         [bayaRows[0].id],
@@ -806,18 +1004,42 @@ test('API end-to-end avec MySQL', {
         lotNumber: 4,
       });
 
-      const receiptConfirmation = await request(`${publicRoute}/confirm-receipt`, { method: 'POST' });
+      const receiptLinkResponse = await request(`/api/orders/${bayaReference}/shop-link`, {
+        token: tokens.entrepreneur,
+        method: 'POST',
+      });
+      assert.equal(receiptLinkResponse.status, 200);
+      const { token: receiptToken, purpose: receiptPurpose } = await receiptLinkResponse.json();
+      assert.equal(receiptPurpose, 'receipt');
+      assert.notEqual(receiptToken, shopToken);
+      const receiptRoute = `/api/public/shop/${receiptToken}`;
+      assert.equal((await request(`${publicRoute}/confirm-receipt`, { method: 'POST' })).status, 404);
+      const receiptLinkShop = (await (await request(receiptRoute)).json()).shop;
+      assert.equal(receiptLinkShop.linkPurpose, 'receipt');
+      assert.equal(receiptLinkShop.linkUsed, false);
+
+      const receiptConfirmation = await request(`${receiptRoute}/confirm-receipt`, { method: 'POST' });
       assert.equal(receiptConfirmation.status, 200);
+      const receiptNotificationsResponse = await request('/api/notifications', { token: tokens.entrepreneur });
+      assert.ok((await receiptNotificationsResponse.json()).notifications.some(
+        (notification) => notification.title === 'Réception confirmée'
+          && notification.orderReference === bayaReference,
+      ));
       const completedShop = (await receiptConfirmation.json()).shop;
+      assert.equal(completedShop.linkUsed, true);
       assert.equal(completedShop.receiptConfirmed, true);
       assert.equal(completedShop.status, 'completed');
       assert.equal(completedShop.remainingAmount, 4050);
-      assert.equal((await request(`${publicRoute}/confirm-receipt`, { method: 'POST' })).status, 200);
+      assert.equal((await request(`${receiptRoute}/confirm-receipt`, { method: 'POST' })).status, 409);
       const completedOrdersResponse = await request('/api/orders', { token: tokens.entrepreneur });
       const completedOrders = (await completedOrdersResponse.json()).orders
         .filter((item) => item.status === 'completed');
       assert.equal(completedOrders.length, 1);
       assert.equal(completedOrders[0].id, bayaReference);
+      assert.ok(completedOrders[0].deliveredAt);
+      assert.equal(completedOrders[0].deliveryDelayDays, 0);
+      assert.equal(completedOrders[0].deliveredOnTime, true);
+      assert.ok(completedOrders[0].receiptConfirmedAt);
       const finalDossiers = await request('/api/review/baya-orders', { token: tokens.finance });
       const finalDossier = (await finalDossiers.json()).orders.find((item) => item.reference === bayaReference);
       assert.equal(finalDossier.fundedExposure, 3600);

@@ -106,6 +106,10 @@ async function resetBayaDemoOrder(connection, orderId) {
      WHERE id = ?`,
     [orderId],
   );
+  await connection.query(
+    'UPDATE shop_confirmation_links SET revoked_at = UTC_TIMESTAMP() WHERE order_id = ? AND revoked_at IS NULL',
+    [orderId],
+  );
   return filenames;
 }
 
