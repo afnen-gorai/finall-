@@ -118,6 +118,9 @@ function AuthenticatedApp() {
   const [token, setToken] = useState(() => sessionStorage.getItem('arboun-token') || '');
   const [user, setUser] = useState(null);
   const [orders, setOrders] = useState([]);
+  const [walletData, setWalletData] = useState(null);
+  const [walletLoading, setWalletLoading] = useState(false);
+  const [walletError, setWalletError] = useState('');
   const [reviewProofs, setReviewProofs] = useState([]);
   const [reviewBayaOrders, setReviewBayaOrders] = useState([]);
   const [scoreAnalyses, setScoreAnalyses] = useState({});
@@ -260,6 +263,27 @@ function AuthenticatedApp() {
 
     return () => { cancelled = true; };
   }, [orders, token, user?.role]);
+
+  useEffect(() => {
+    if (!token || user?.role !== 'entrepreneur' || activePage !== 'wallet') return undefined;
+    let cancelled = false;
+    setWalletLoading(true);
+    setWalletError('');
+    apiRequest('/api/wallet', { token })
+      .then(({ portfolio }) => {
+        if (!cancelled) setWalletData(portfolio);
+      })
+      .catch((error) => {
+        if (!cancelled) {
+          setWalletData(null);
+          setWalletError(error.message);
+        }
+      })
+      .finally(() => {
+        if (!cancelled) setWalletLoading(false);
+      });
+    return () => { cancelled = true; };
+  }, [activePage, loadAttempt, token, user?.role]);
 
   function showNotice(message) {
     setNotice(message);
@@ -645,6 +669,9 @@ function AuthenticatedApp() {
             <button className={activePage === 'passport' ? 'nav-item active' : 'nav-item'} onClick={() => setActivePage('passport')}>
               <span className="nav-icon">◈</span> Mon passeport
             </button>
+            <button className={activePage === 'wallet' ? 'nav-item active' : 'nav-item'} onClick={() => setActivePage('wallet')}>
+              <span className="nav-icon">▣</span> Mon portefeuille
+            </button>
           </>}
         </nav>
         <div className="sidebar-help">
@@ -724,6 +751,14 @@ function AuthenticatedApp() {
             onCreate={openRequest}
             onShare={() => showNotice('Passeport partagé avec la banque (simulation).')}
           />}
+          {user?.role === 'entrepreneur' && activePage === 'wallet' && (
+            <WalletPage
+              portfolio={walletData}
+              loading={walletLoading}
+              error={walletError}
+              onRetry={() => setLoadAttempt((attempt) => attempt + 1)}
+            />
+          )}
         </div>
         <footer className="page-footer">
           <span>arboun<span className="brand-period">.</span> <span className="footer-copy">Finance inclusive, fondée sur la confiance.</span></span>
@@ -819,7 +854,7 @@ function AuthenticatedApp() {
 }
 
 function pageTitle(page) {
-  return ({ overview: 'Vue d’ensemble', orders: 'Mes commandes', passport: 'Mon passeport', review: 'Revue des preuves' })[page];
+  return ({ overview: 'Vue d’ensemble', orders: 'Mes commandes', passport: 'Mon passeport', wallet: 'Mon portefeuille', review: 'Revue des preuves' })[page];
 }
 
 function PublicShopPage({ token }) {
@@ -1117,6 +1152,13 @@ function ReviewPage({
                 : order.lastPayment
                   ? `Dernier versement effectué : ${money(order.lastPayment.amount)} ${order.lastPayment.eventType === 'production_lot' ? 'à Baya' : 'au fournisseur'}${order.lastPayment.lotNumber ? ` (lot ${order.lastPayment.lotNumber})` : ''}.`
                   : 'Aucun versement au fournisseur ou à Baya à ce stade.'}</small>
+            </div>
+            <div className="review-portfolio-grid" aria-label="Portefeuille de suivi du dossier">
+              <div><span>Versé au fournisseur</span><strong>{money(order.portfolio?.supplierPaid ?? 0)}</strong></div>
+              <div><span>Versé à l’artisane</span><strong>{money(order.portfolio?.artisanPaid ?? 0)}</strong></div>
+              <div><span>Arboun en séquestre</span><strong>{money(order.portfolio?.arbounInEscrow ?? 0)}</strong></div>
+              <div><span>Exposition courante</span><strong>{money(order.portfolio?.exposure ?? order.exposure ?? 0)}</strong></div>
+              <div><span>Créance sur la boutique</span><strong>{money(order.portfolio?.shopReceivable ?? 0)}</strong></div>
             </div>
             <div className="review-baya-actions">
               <span>{order.materialsReleased
@@ -1543,6 +1585,57 @@ function PassportPage({ orders, onCreate, onShare }) {
         <div className="panel-header"><div><div className="eyebrow">VOTRE PARCOURS</div><h2>Historique des commandes</h2></div></div>
         {orders.map((order) => <div className="history-row" key={order.id}><span className={`history-check ${order.status === 'Terminée' ? 'complete' : ''}`}>{order.status === 'Terminée' ? '✓' : '◷'}</span><div><strong>{order.title}</strong><small>{order.id} · {order.supplier}{order.deliveredAt ? ` · livrée le ${order.deliveredAt}` : ''}</small></div><span className={`pill ${order.status === 'Terminée' ? 'pill-done' : 'pill-progress'}`}><i /> {order.deliveredOnTime ? 'Livrée à temps' : order.status}</span></div>)}
       </section>
+    </>
+  );
+}
+
+function WalletPage({ portfolio, loading, error, onRetry }) {
+  const totals = portfolio?.totals ?? {};
+  const cards = [
+    ['Reçu par moi', totals.receivedByMe],
+    ['Payé à mon fournisseur', totals.paidToSupplier],
+    ['Arboun bloqué en séquestre', totals.arbounInEscrow],
+    ['Solde à venir', totals.upcomingBalance],
+  ];
+
+  return (
+    <>
+      <section className="welcome-row inner-welcome">
+        <div><div className="eyebrow">SUIVI DES PAIEMENTS</div><h1>Mon portefeuille</h1><p className="page-subtitle">Un suivi en lecture seule des paiements simulés et de l’état de vos dossiers.</p></div>
+      </section>
+      {error && <div className="wallet-load-error" role="alert">
+        <p>Impossible de charger le portefeuille : {error}</p>
+        <button className="button button-outline" onClick={onRetry}>Réessayer</button>
+      </div>}
+      {loading && <p className="wallet-loading" role="status">Chargement du portefeuille…</p>}
+      {portfolio && <>
+        <section className="wallet-totals" aria-label="Totaux du portefeuille">
+          {cards.map(([label, amount]) => <article className="panel wallet-total" key={label}>
+            <span>{label}</span><strong>{money(amount ?? 0)}</strong>
+          </article>)}
+        </section>
+        <section className="panel wallet-history">
+          <div className="panel-header"><div><div className="eyebrow">JOURNAL SIMULÉ</div><h2>Opérations</h2></div></div>
+          {portfolio.operations.length === 0
+            ? <p className="wallet-empty">Aucune opération simulée pour le moment.</p>
+            : <div className="wallet-table-wrap"><table className="wallet-table">
+              <thead><tr><th>Date</th><th>Libellé</th><th>Montant</th><th>Statut</th></tr></thead>
+              <tbody>{portfolio.operations.map((operation) => (
+                <tr key={operation.id}>
+                  <td>{operation.date
+                    ? new Intl.DateTimeFormat('fr-FR', { day: '2-digit', month: 'short', year: 'numeric' })
+                      .format(new Date(operation.date))
+                    : 'À venir'}</td>
+                  <td><strong>{operation.label}</strong><small>{operation.orderTitle} · {operation.orderReference}</small><small className="wallet-partner">{operation.partnerLabel}</small></td>
+                  <td>{money(operation.amount)}</td>
+                  <td><span className="wallet-operation-status">{operation.status}</span><small>{operation.simulatedLabel}</small></td>
+                </tr>
+              ))}</tbody>
+            </table></div>}
+        </section>
+      </>}
+      {!loading && !error && !portfolio && <p className="wallet-empty">Le portefeuille est indisponible.</p>}
+      <p className="wallet-disclaimer">Lecture seule · aucune opération réelle · les montants proviennent du journal des paiements simulés et de l’état du dossier, jamais de l’analyse.</p>
     </>
   );
 }

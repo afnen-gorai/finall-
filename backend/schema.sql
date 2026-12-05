@@ -75,7 +75,7 @@ CREATE TABLE IF NOT EXISTS simulated_payments (
   order_id INT NOT NULL,
   production_lot_id INT NULL,
   event_key VARCHAR(64) NOT NULL,
-  event_type ENUM('arboun_locked', 'materials_supplier', 'production_lot', 'final_balance', 'financing_cost') NOT NULL,
+  event_type ENUM('arboun_locked', 'materials_supplier', 'production_lot', 'final_balance', 'financing_cost', 'arboun_released') NOT NULL,
   amount BIGINT UNSIGNED NOT NULL,
   counterparty VARCHAR(160) NOT NULL,
   created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,

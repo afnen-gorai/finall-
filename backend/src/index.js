@@ -10,6 +10,7 @@ const multer = require('multer');
 const db = require('./db');
 const { buildReviewAssistance } = require('../../ai/review-assistant');
 const { analyzeDossier } = require('./scores');
+const { buildFinancePortfolio, buildWallet } = require('./wallet');
 const {
   buildVisionSuggestion,
   createOrderDocumentAnalyzer,
@@ -605,6 +606,54 @@ app.get('/api/orders', requireAuth, asyncRoute(async (req, res) => {
   });
 }));
 
+app.get('/api/wallet', requireAuth, requireRole('entrepreneur'), asyncRoute(async (req, res) => {
+  const [rows] = await db.query(
+    `SELECT o.id, o.reference, o.title, o.amount, o.deposit, o.seller_net_amount,
+       o.offer_accepted_at, o.buyer_arboun_confirmed_at, o.finance_approved_at,
+       o.receipt_confirmed_at, o.created_at, o.updated_at,
+       payment.id AS payment_id, payment.event_type, payment.amount AS payment_amount,
+       payment.created_at AS payment_created_at
+     FROM orders o
+     LEFT JOIN simulated_payments payment ON payment.order_id = o.id
+     WHERE o.user_id = ?
+     ORDER BY o.created_at DESC, payment.created_at DESC, payment.id DESC`,
+    [req.userId],
+  );
+  const ordersById = new Map();
+  const payments = [];
+  for (const row of rows) {
+    const orderId = Number(row.id);
+    if (!ordersById.has(orderId)) {
+      ordersById.set(orderId, {
+        id: orderId,
+        reference: row.reference,
+        title: row.title,
+        amount: row.amount,
+        deposit: row.deposit,
+        seller_net_amount: row.seller_net_amount,
+        offer_accepted_at: row.offer_accepted_at,
+        buyer_arboun_confirmed_at: row.buyer_arboun_confirmed_at,
+        finance_approved_at: row.finance_approved_at,
+        receipt_confirmed_at: row.receipt_confirmed_at,
+        created_at: row.created_at,
+        updated_at: row.updated_at,
+      });
+    }
+    if (row.payment_id !== null) {
+      payments.push({
+        id: row.payment_id,
+        order_id: orderId,
+        event_type: row.event_type,
+        amount: row.payment_amount,
+        created_at: row.payment_created_at,
+      });
+    }
+  }
+  return res.json({
+    portfolio: buildWallet([...ordersById.values()], payments),
+  });
+}));
+
 app.get('/api/orders/:reference/analysis', requireAuth, asyncRoute(async (req, res) => {
   const [rows] = await db.query(
     `SELECT o.id, o.user_id, o.reference, o.amount, o.buyer_name, o.financing_cost, o.seller_net_amount
@@ -787,6 +836,14 @@ app.post('/api/public/shop/:token/confirm-receipt', asyncRoute(async (req, res) 
           delivered_at = CURRENT_DATE,
           stage = 3, status = 'completed' WHERE id = ?`,
         [order.id],
+      );
+      await recordSimulatedPayment(
+        connection,
+        order.id,
+        'arboun-release',
+        'arboun_released',
+        Number(order.deposit),
+        'Institution agréée',
       );
       await recordSimulatedPayment(connection, order.id, 'final-balance', 'final_balance', 675, 'Baya');
       await recordSimulatedPayment(connection, order.id, 'financing-cost', 'financing_cost', 225, 'Coût du financement');
@@ -1077,6 +1134,14 @@ app.get('/api/review/baya-orders', requireAuth, requireRole('finance'), asyncRou
       [rows.map((row) => row.id)],
     )
     : [[]];
+  const [portfolioPaymentRows] = rows.length
+    ? await db.query(
+      `SELECT order_id, event_type, amount
+       FROM simulated_payments
+       WHERE order_id IN (?)`,
+      [rows.map((row) => row.id)],
+    )
+    : [[]];
   const [lotRows] = rows.length
     ? await db.query(
       `SELECT order_id, lot_number, quantity, payout_amount, status, decision_type
@@ -1085,9 +1150,15 @@ app.get('/api/review/baya-orders', requireAuth, requireRole('finance'), asyncRou
     )
     : [[]];
   const latestPayments = new Map();
+  const portfolioPaymentsByOrder = new Map();
   const productionLotsByOrder = new Map();
   for (const payment of paymentRows) {
     if (!latestPayments.has(Number(payment.order_id))) latestPayments.set(Number(payment.order_id), payment);
+  }
+  for (const payment of portfolioPaymentRows) {
+    const orderId = Number(payment.order_id);
+    if (!portfolioPaymentsByOrder.has(orderId)) portfolioPaymentsByOrder.set(orderId, []);
+    portfolioPaymentsByOrder.get(orderId).push(payment);
   }
   for (const lot of lotRows) {
     const orderId = Number(lot.order_id);
@@ -1107,6 +1178,10 @@ app.get('/api/review/baya-orders', requireAuth, requireRole('finance'), asyncRou
       const arbounReceivedAmount = Number(row.arboun_received_amount);
       const finalBalancePaidAmount = Number(row.final_balance_paid_amount);
       const receiptConfirmed = Boolean(row.receipt_confirmed_at);
+      const portfolio = buildFinancePortfolio(
+        row,
+        portfolioPaymentsByOrder.get(Number(row.id)) || [],
+      );
       const lastPayment = latestPayments.get(Number(row.id));
       return {
         reference: row.reference,
@@ -1129,6 +1204,7 @@ app.get('/api/review/baya-orders', requireAuth, requireRole('finance'), asyncRou
           : fundedExposure,
         arbounReceivedAmount,
         finalBalancePaidAmount,
+        portfolio,
         lastPayment: lastPayment ? {
           eventType: lastPayment.event_type,
           amount: Number(lastPayment.amount),

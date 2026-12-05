@@ -59,6 +59,7 @@ test('API end-to-end avec MySQL', {
     const [existingVisionCacheTable] = await connection.query("SHOW TABLES LIKE 'vision_analysis_cache'");
     const [existingScoreProfilesTable] = await connection.query("SHOW TABLES LIKE 'buyer_score_profiles'");
     const [existingLotDecisionTypeColumn] = await connection.query("SHOW COLUMNS FROM order_production_lots LIKE 'decision_type'");
+    const [paymentEventTypeColumn] = await connection.query("SHOW COLUMNS FROM simulated_payments LIKE 'event_type'");
     const [paymentUniqueIndex] = await connection.query("SHOW INDEX FROM simulated_payments WHERE Key_name = 'uq_simulated_payments_order_event'");
     assert.ok(
       existingVisionColumn.length && existingQuantityColumn.length
@@ -68,15 +69,16 @@ test('API end-to-end avec MySQL', {
         && existingVisionErrorColumn.length && existingVisionCacheHitColumn.length
         && existingVisionCacheTable.length && existingScoreProfilesTable.length
         && existingLotDecisionTypeColumn.length
+        && paymentEventTypeColumn[0]?.Type.includes('arboun_released')
         && paymentUniqueIndex.some((index) => Number(index.Non_unique) === 0),
-      'Appliquez backend/schema.sql ou les migrations 001 à 009 avant les tests.',
+      'Appliquez backend/schema.sql ou les migrations 001 à 010 avant les tests.',
     );
     await connection.query('SELECT id FROM order_proofs LIMIT 0');
     await connection.release();
   } catch (error) {
     connection.release();
     await db.end();
-    throw new Error(`MySQL est joignable, mais le schéma Arboun est absent ou incomplet. Appliquez backend/schema.sql ou les migrations 001 à 009. Détail : ${error.code || error.message}`);
+    throw new Error(`MySQL est joignable, mais le schéma Arboun est absent ou incomplet. Appliquez backend/schema.sql ou les migrations 001 à 010. Détail : ${error.code || error.message}`);
   }
 
   try {
@@ -130,6 +132,7 @@ test('API end-to-end avec MySQL', {
       const financeAuth = await financeLogin.json();
       const financeMe = await request('/api/me', { token: financeAuth.token });
       assert.equal((await financeMe.json()).user.role, 'finance');
+      assert.equal((await request('/api/wallet', { token: financeAuth.token })).status, 403);
       tokens = { entrepreneur: entrepreneurAuth.token, finance: financeAuth.token };
 
       const financeCannotCreateOrder = await request('/api/orders', {
@@ -212,6 +215,7 @@ test('API end-to-end avec MySQL', {
       const secondAuth = await secondRegistration.json();
       const secondMe = await request('/api/me', { token: secondAuth.token });
       assert.equal((await secondMe.json()).user.role, 'entrepreneur');
+      tokens.otherEntrepreneur = secondAuth.token;
 
       const createResponse = await request('/api/orders', {
         token: tokens.entrepreneur,
@@ -742,6 +746,37 @@ test('API end-to-end avec MySQL', {
           (await orderResponse.json()).orders.find((item) => item.id === bayaReference).materialsReleasedAmount,
           expectedMaterialsReleased[lotNumber - 1],
         );
+        if (lotNumber === 1) {
+          const walletResponse = await request('/api/wallet', { token: tokens.entrepreneur });
+          assert.equal(walletResponse.status, 200);
+          const { portfolio } = await walletResponse.json();
+          assert.deepEqual(portfolio.totals, {
+            receivedByMe: 150,
+            paidToSupplier: 1500,
+            arbounInEscrow: 450,
+            upcomingBalance: 1125,
+          });
+          const otherWalletResponse = await request('/api/wallet', { token: tokens.otherEntrepreneur });
+          assert.deepEqual((await otherWalletResponse.json()).portfolio, {
+            totals: {
+              receivedByMe: 0,
+              paidToSupplier: 0,
+              arbounInEscrow: 0,
+              upcomingBalance: 0,
+            },
+            operations: [],
+          });
+          const financeWalletResponse = await request('/api/review/baya-orders', { token: tokens.finance });
+          const financeWalletOrder = (await financeWalletResponse.json()).orders
+            .find((item) => item.reference === bayaReference);
+          assert.deepEqual(financeWalletOrder.portfolio, {
+            supplierPaid: 1500,
+            artisanPaid: 150,
+            arbounInEscrow: 450,
+            exposure: 1650,
+            shopReceivable: 0,
+          });
+        }
       }
 
       const beforeReceipt = await request(publicRoute);
@@ -790,6 +825,20 @@ test('API end-to-end avec MySQL', {
       assert.equal(finalDossier.arbounReceivedAmount, 450);
       assert.equal(finalDossier.finalBalancePaidAmount, 675);
       assert.equal(finalDossier.paymentTermDays, 45);
+      assert.deepEqual(finalDossier.portfolio, {
+        supplierPaid: 3000,
+        artisanPaid: 1275,
+        arbounInEscrow: 0,
+        exposure: 3825,
+        shopReceivable: 4050,
+      });
+      const finalWalletResponse = await request('/api/wallet', { token: tokens.entrepreneur });
+      assert.deepEqual((await finalWalletResponse.json()).portfolio.totals, {
+        receivedByMe: 1275,
+        paidToSupplier: 3000,
+        arbounInEscrow: 0,
+        upcomingBalance: 0,
+      });
 
       const [payments] = await db.query(
         `SELECT event_type, amount, COUNT(*) AS event_count
@@ -801,6 +850,7 @@ test('API end-to-end avec MySQL', {
         Number(payment.event_count),
       ]));
       assert.equal(paymentCounts.get('arboun_locked:450'), 1);
+      assert.equal(paymentCounts.get('arboun_released:450'), 1);
       assert.equal(paymentCounts.get('materials_supplier:750'), 4);
       assert.equal(paymentCounts.has('materials_supplier:3000'), false);
       assert.equal(paymentCounts.get('production_lot:150'), 4);

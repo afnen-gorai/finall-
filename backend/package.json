@@ -10,7 +10,7 @@
     "demo:avance": "node scripts/demo-advance.js",
     "migrate": "node scripts/migrate.js",
     "scores:train": "node scripts/train-scores.js",
-    "test": "node --test ../ai/review-assistant.test.js scripts/demo-proof.test.js src/vision.test.js src/scores.test.js test/api.integration.test.js",
+    "test": "node --test ../ai/review-assistant.test.js scripts/demo-proof.test.js src/vision.test.js src/scores.test.js src/wallet.test.js test/api.integration.test.js",
     "test:integration": "node scripts/run-mysql-integration.js"
   },
   "dependencies": {

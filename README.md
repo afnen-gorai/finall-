@@ -16,7 +16,7 @@ cd ../frontend && npm install && npm run dev
 Front : http://localhost:5173 · API : http://localhost:5000/api/health
 
 ## Préparer une démo locale
-Pour les bases existantes, appliquer les migrations **une seule fois et dans l’ordre** depuis `backend/`, une commande par fichier : `npm run migrate -- 001`, puis `002`, `003`, `004`, `005`, `006`, `007`, `008` et `009`. Chaque invocation applique uniquement le fichier SQL dont le nom commence par le numéro fourni. Les volumes neufs reçoivent le schéma complet via `backend/schema.sql`.
+Pour les bases existantes, appliquer les migrations **une seule fois et dans l’ordre** depuis `backend/`, une commande par fichier : `npm run migrate -- 001`, puis `002`, `003`, `004`, `005`, `006`, `007`, `008`, `009` et `010`. Chaque invocation applique uniquement le fichier SQL dont le nom commence par le numéro fourni. Les volumes neufs reçoivent le schéma complet via `backend/schema.sql`.
 
 Dans `.env`, renseigner `SEED_DEMO=true` ainsi que deux mots de passe **différents** de 12 caractères minimum : `DEMO_ENTREPRENEUR_PASSWORD` et `DEMO_FINANCE_PASSWORD`. Puis lancer depuis `backend/` :
 
@@ -37,10 +37,12 @@ npm run demo:avance
 
 Parcours boutique : Baya accepte l’offre dans le détail de sa commande ; la boutique ouvre le lien public sans compte et bloque l’arboun ; le financeur approuve le dossier dans « Dossiers et preuves ». Aucun versement fournisseur ou à Baya ne part avant ces trois conditions. Elles déclenchent 750 DT de matières pour le lot 1. Chaque lot approuvé verse 150 DT à Baya et finance 750 DT de matières pour le lot suivant, sauf après le lot 4. Le total des matières reste 3 000 DT. L’exposition cumulée affichée au financeur évolue à 750, 1 650, 2 550, 3 450 puis 3 600 DT. Après approbation des quatre lots, la boutique confirme la réception sur le même lien et le solde simulé est versé. Aucun paiement réel n’est effectué.
 
-Parcours de démonstration : connectez-vous comme entrepreneuse pour consulter le passeport initial à 0/5 et accepter l’offre, puis connectez-vous comme financeur pour approuver le dossier. Dans « Revue des preuves », téléchargez les photos et examinez les repères avant d’approuver ou refuser les lots. Pour tester le dépôt utilisateur, vous pouvez téléverser une image JPG/PNG/WEBP (5 Mo maximum) sur un lot actif.
+Le portefeuille « Mon portefeuille » est en lecture seule : ses montants sont calculés depuis `simulated_payments` et l’état du dossier, jamais depuis l’analyse. À la confirmation de réception, le journal enregistre aussi la libération de l’arboun séquestré. La ligne de couverture d’assurance est une information d’état à montant nul, pas un décaissement.
+
+Parcours de démonstration : connectez-vous comme entrepreneuse pour consulter le passeport initial à 0/5, accepter l’offre et ouvrir « Mon portefeuille ». Puis connectez-vous comme financeur pour approuver le dossier. Dans « Revue des preuves », téléchargez les photos et examinez les repères avant d’approuver ou refuser les lots. Pour tester le dépôt utilisateur, vous pouvez téléverser une image JPG/PNG/WEBP (5 Mo maximum) sur un lot actif.
 
 ## Tests API avec MySQL
-Les tests d’intégration créent des comptes à adresses aléatoires `@arboun.test`, puis les suppriment avec leurs commandes et fichiers de preuve à la fin. Ils ne modifient pas les commandes existantes. Utiliser un schéma local mis à jour avec `backend/schema.sql` ou les neuf migrations, démarrer MySQL, puis lancer depuis `backend/` :
+Les tests d’intégration créent des comptes à adresses aléatoires `@arboun.test`, puis les suppriment avec leurs commandes et fichiers de preuve à la fin. Ils ne modifient pas les commandes existantes. Utiliser un schéma local mis à jour avec `backend/schema.sql` ou les dix migrations, démarrer MySQL, puis lancer depuis `backend/` :
 
 ```bash
 npm run test:integration
